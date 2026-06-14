@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+*.env
+.coder/agent-memory-local/
+.groq-agent/agent-memory-local/
+.gemini-agent/agent-memory-local/

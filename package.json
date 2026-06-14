@@ -1,0 +1,43 @@
+{
+  "name": "coder-agent",
+  "version": "2.9.12",
+  "description": "CLI coding agent powered by Google Gemini",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "coder-agent": "dist/index.js",
+    "coder": "dist/index.js",
+    "gemini-agent": "dist/index.js",
+    "groq-agent": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "preferGlobal": true,
+  "license": "MIT",
+  "keywords": [
+    "gemini",
+    "cli",
+    "agent",
+    "coding-agent",
+    "ai",
+    "coder"
+  ],
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc && node -e \"const fs = require('fs'); const f = 'dist/index.js'; let c = fs.readFileSync(f, 'utf8'); if (!c.startsWith('#!/usr/bin/env node')) c = '#!/usr/bin/env node\\n' + c; fs.writeFileSync(f, c.replace(/\\r\\n/g, '\\n'), 'utf8'); if (process.platform !== 'win32') fs.chmodSync(f, '755')\"",
+    "prepublishOnly": "npm run build",
+    "start:build": "node dist/index.js"
+  },
+  "dependencies": {
+    "chalk": "^5.3.0",
+    "figlet": "^1.11.0"
+  },
+  "devDependencies": {
+    "@types/figlet": "^1.7.0",
+    "@types/node": "^20.0.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.4.0"
+  }
+}

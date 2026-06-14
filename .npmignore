@@ -1,0 +1,30 @@
+# Source and Configuration
+src/
+tsconfig.json
+TODO.md
+PLAN.md
+LARGE_CODEBASE_PLAN.md
+scratch/
+
+# Local build artifacts/caches
+node_modules/
+package-lock.json
+.coder/
+.gemini-agent/
+.groq-agent/
+__pycache__/
+
+# Testing and development scripts/files
+HashMap.java
+HashMap.class
+HashMap$Entry.class
+Main.java
+Main.class
+binary_search.py
+test_call.js
+
+# OS & IDE Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

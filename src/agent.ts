@@ -1,0 +1,1195 @@
+import chalk from "chalk";
+import * as path from "path";
+import * as fs from "fs/promises";
+import { TOOL_DEFINITIONS, dispatchTool } from "./tools.js";
+import { Memory, Message, AgentMemoryScope, getAgentMemoryEntrypoint } from "./memory.js";
+
+interface ExtractedToolCall {
+  id: string;
+  name: string;
+  args: Record<string, any>;
+  rawText: string;
+}
+
+interface Diagnostic {
+  resource: string;
+  message: string;
+  startLineNumber: number;
+  endLineNumber?: number;
+}
+
+// ─── Loading Spinner ──────────────────────────────────────────────────────────
+
+let spinnerTimer: NodeJS.Timeout | null = null;
+let currentFrame = 0;
+const frames = ['·  ', '·· ', '···', ' ··', '  ·'];
+const colorBlue = chalk.hex('#0a84ff');
+
+function startSpinner(label: string) {
+  stopSpinner();
+  currentFrame = 0;
+  process.stdout.write(`\r${colorBlue(frames[currentFrame])} ${chalk.dim(label)}`);
+  spinnerTimer = setInterval(() => {
+    currentFrame = (currentFrame + 1) % frames.length;
+    process.stdout.write(`\r${colorBlue(frames[currentFrame])} ${chalk.dim(label)}`);
+  }, 120);
+}
+
+function updateSpinner(label: string) {
+  if (spinnerTimer) {
+    process.stdout.write(`\r\x1b[K${colorBlue(frames[currentFrame])} ${chalk.dim(label)}`);
+  }
+}
+
+function stopSpinner() {
+  if (spinnerTimer) {
+    clearInterval(spinnerTimer);
+    spinnerTimer = null;
+    process.stdout.write('\r\x1b[K');
+  }
+}
+
+// ─── Formatting & Parsing Helpers ───────────────────────────────────────────
+
+function normalizeFilePath(p: string): string {
+  let normalized = p;
+  if (process.platform === "win32" && /^\/[a-zA-Z]:/.test(normalized)) {
+    normalized = normalized.slice(1);
+  }
+  try {
+    return path.resolve(process.cwd(), normalized);
+  } catch {
+    return path.normalize(normalized);
+  }
+}
+
+function extractDiagnostics(text: string): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const startIdx = Math.min(
+    text.indexOf('[') === -1 ? Infinity : text.indexOf('['),
+    text.indexOf('{') === -1 ? Infinity : text.indexOf('{')
+  );
+  
+  if (startIdx !== -1 && startIdx !== Infinity) {
+    const potentialJson = text.slice(startIdx).trim();
+    try {
+      let cleanedJson = potentialJson;
+      if (cleanedJson.endsWith('```')) {
+        cleanedJson = cleanedJson.slice(0, -3).trim();
+      }
+      
+      const parsed = JSON.parse(cleanedJson);
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      
+      for (const item of items) {
+        if (item && typeof item === 'object' && item.resource && item.message) {
+          diagnostics.push({
+            resource: String(item.resource),
+            message: String(item.message),
+            startLineNumber: Number(item.startLineNumber || item.line || 1),
+            endLineNumber: item.endLineNumber ? Number(item.endLineNumber) : undefined
+          });
+        }
+      }
+    } catch {
+      try {
+        const resourceMatch = text.match(/"resource"\s*:\s*"([^"]+)"/);
+        const messageMatch = text.match(/"message"\s*:\s*"([^"]+)"/);
+        const lineMatch = text.match(/"startLineNumber"\s*:\s*(\d+)/) || text.match(/"line"\s*:\s*(\d+)/);
+        
+        if (resourceMatch && messageMatch) {
+          diagnostics.push({
+            resource: resourceMatch[1],
+            message: messageMatch[1].replace(/\\n/g, '\n'),
+            startLineNumber: lineMatch ? parseInt(lineMatch[1], 10) : 1
+          });
+        }
+      } catch {}
+    }
+  }
+  
+  return diagnostics;
+}
+
+function extractFilePaths(text: string): string[] {
+  const pathRegex = /(?:\.\/|\.\.\\|[a-zA-Z]:\\)?(?:[a-zA-Z0-9_\-\.]+[\\\/])+[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]+/g;
+  const fileRegex = /\b[a-zA-Z0-9_\-\.]+\.[a-zA-Z0-9]+\b/g;
+  
+  const matches = new Set<string>();
+  let match;
+  while ((match = pathRegex.exec(text)) !== null) {
+    matches.add(match[0]);
+  }
+  while ((match = fileRegex.exec(text)) !== null) {
+    matches.add(match[0]);
+  }
+  
+  const paths: string[] = [];
+  for (const m of matches) {
+    const trimmed = m.trim();
+    if (!trimmed) continue;
+    if (/^\d/.test(trimmed)) continue;
+    if (trimmed.includes("://") || trimmed.startsWith("http")) continue;
+    paths.push(trimmed);
+  }
+  return paths;
+}
+
+function getToolBadge(name: string): string {
+  const blue = chalk.hex('#0a84ff');
+  const amber = chalk.hex('#ff9f0a');
+  const green = chalk.hex('#30d158');
+  
+  switch (name) {
+    case "read_file":
+    case "read_file_lines":
+      return blue("[read]  ");
+    case "write_file":
+    case "patch_file":
+      return amber("[write] ");
+    case "run_shell":
+      return green("[run]   ");
+    case "list_directory":
+    case "find_files":
+    case "search_grep":
+    case "web_search":
+      return blue("[search]");
+    default:
+      return blue("[tool]  ");
+  }
+}
+
+function getToolTargetDescription(name: string, args: any): string {
+  switch (name) {
+    case "read_file":
+    case "read_file_lines":
+    case "write_file":
+    case "patch_file":
+      return args.file_path || "unknown file";
+    case "run_shell":
+      return args.command || "unknown command";
+    case "list_directory":
+      return args.dir_path || ".";
+    case "find_files":
+      return `find: "${args.query}"`;
+    case "search_grep":
+      return `grep: "${args.query}"`;
+    case "web_search":
+      return `search: "${args.query}"`;
+    default:
+      return JSON.stringify(args);
+  }
+}
+
+function getToolDetailsDescription(name: string, args: any): string {
+  switch (name) {
+    case "read_file":
+      return "read entire file";
+    case "read_file_lines":
+      return `lines ${args.start_line}–${args.end_line}`;
+    case "write_file":
+      return `write ${args.content?.length || 0} chars`;
+    case "patch_file":
+      return "apply selective patch";
+    case "run_shell":
+      return `cwd: ${args.cwd || "project root"}`;
+    case "list_directory":
+      return "list directory contents";
+    case "find_files":
+      return `search in ${args.dir_path || "."}`;
+    case "search_grep":
+      return args.is_regex ? "regex search" : "literal search";
+    case "web_search":
+      return "DuckDuckGo search";
+    default:
+      return "";
+  }
+}
+
+function getToolSuccessSummary(name: string, args: any, result: string): string {
+  switch (name) {
+    case "read_file":
+      return `read ${args.file_path} (${result.length} chars)`;
+    case "read_file_lines":
+      return `read lines ${args.start_line}–${args.end_line} in ${args.file_path}`;
+    case "write_file":
+      return `written changes to ${args.file_path}`;
+    case "patch_file":
+      return `patched file ${args.file_path}`;
+    case "run_shell":
+      return `executed command: ${args.command}`;
+    case "list_directory":
+      return `listed ${args.dir_path || "."}`;
+    case "find_files":
+      const fileCount = result.split("\n").length;
+      return `found ${fileCount} matching files`;
+    case "search_grep":
+      const occurrenceCount = result.split("\n").length;
+      return `found ${occurrenceCount} occurrences`;
+    case "web_search":
+      return `retrieved search results for "${args.query}"`;
+    default:
+      return "completed successfully";
+  }
+}
+
+function formatResponseText(text: string): string {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map(part => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return chalk.white.bold(part.slice(2, -2));
+    }
+    return chalk.white(part);
+  }).join('');
+}
+function normalizeCode(code: string): string {
+  if (!code) return "";
+  return code
+    .toLowerCase()
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+function getLoopCheckKey(toolCalls: any[]): string {
+  if (!toolCalls || toolCalls.length === 0) return "";
+  const parts = toolCalls.map(tc => {
+    const name = tc.function?.name || "";
+    let args: Record<string, any> = {};
+    try {
+      const rawArgs = tc.function?.arguments;
+      args = typeof rawArgs === 'string'
+        ? JSON.parse(rawArgs)
+        : rawArgs;
+      if (args && typeof args === "object") {
+        if (args.filepath && !args.file_path) args.file_path = args.filepath;
+        if (args.path && !args.file_path) args.file_path = args.path;
+        if (args.dirpath && !args.dir_path) args.dir_path = args.dirpath;
+      }
+    } catch {}
+
+    const filePath = args.file_path || args.dir_path || "";
+    const normalizedPath = filePath ? normalizeFilePath(filePath).toLowerCase() : "";
+
+    switch (name) {
+      case "read_file":
+        return `read_file:${normalizedPath}`;
+      case "read_file_lines":
+        const start = args.start_line ?? "";
+        const end = args.end_line ?? "";
+        return `read_file_lines:${normalizedPath}:${start}-${end}`;
+      case "write_file":
+        return `write_file:${normalizedPath}`;
+      case "patch_file":
+        const targetCode = normalizeCode(args.target_code || "");
+        return `patch_file:${normalizedPath}:${targetCode}`;
+      case "list_directory":
+        return `list_directory:${normalizedPath}`;
+      case "run_shell":
+        const cmd = (args.command || "").toLowerCase().trim().replace(/\s+/g, " ");
+        return `run_shell:${cmd}`;
+      case "web_search":
+        const qSearch = (args.query || "").toLowerCase().trim().replace(/\s+/g, " ");
+        return `web_search:${qSearch}`;
+      case "find_files":
+        const qFind = (args.query || "").toLowerCase().trim().replace(/\s+/g, " ");
+        return `find_files:${normalizedPath}:${qFind}`;
+      case "search_grep":
+        const qGrep = (args.query || "").toLowerCase().trim().replace(/\s+/g, " ");
+        return `search_grep:${qGrep}`;
+      default:
+        return `${name}:${JSON.stringify(args)}`;
+    }
+  });
+
+  return parts.sort().join(";");
+}
+
+function hasRepeatingCycle(history: string[]): boolean {
+  const n = history.length;
+  for (let len = 1; len <= 4; len++) {
+    if (n >= len * 2) {
+      const minRepeats = len === 1 ? 2 : (len === 2 ? 3 : 2);
+      if (n >= len * minRepeats) {
+        let isLoop = true;
+        const lastBlock = history.slice(n - len);
+        for (let r = 1; r < minRepeats; r++) {
+          const prevBlock = history.slice(n - len * (r + 1), n - len * r);
+          if (JSON.stringify(lastBlock) !== JSON.stringify(prevBlock)) {
+            isLoop = false;
+            break;
+          }
+        }
+        if (isLoop) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function getJaccardSimilarity(str1: string, str2: string): number {
+  const getWords = (str: string) => {
+    return new Set(
+      str
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, "")
+        .split(/\s+/)
+        .filter(w => w.length > 2)
+    );
+  };
+  
+  const words1 = getWords(str1);
+  const words2 = getWords(str2);
+  
+  if (words1.size === 0 && words2.size === 0) return 1.0;
+  if (words1.size === 0 || words2.size === 0) return 0.0;
+  
+  let intersectionCount = 0;
+  for (const w of words1) {
+    if (words2.has(w)) {
+      intersectionCount++;
+    }
+  }
+  
+  const unionSize = words1.size + words2.size - intersectionCount;
+  return intersectionCount / unionSize;
+}
+
+function hasRepeatingThoughtCycle(thoughts: string[]): boolean {
+  const n = thoughts.length;
+  const nonEmptyThoughts = thoughts.filter(t => t.trim().length > 10);
+  const m = nonEmptyThoughts.length;
+  
+  for (let len = 1; len <= 4; len++) {
+    if (m >= len * 2) {
+      const minRepeats = len === 1 ? 2 : (len === 2 ? 3 : 2);
+      if (m >= len * minRepeats) {
+        let isLoop = true;
+        const lastBlock = nonEmptyThoughts.slice(m - len);
+        
+        for (let r = 1; r < minRepeats; r++) {
+          const prevBlock = nonEmptyThoughts.slice(m - len * (r + 1), m - len * r);
+          for (let i = 0; i < len; i++) {
+            const sim = getJaccardSimilarity(lastBlock[i], prevBlock[i]);
+            if (sim < 0.60) {
+              isLoop = false;
+              break;
+            }
+          }
+          if (!isLoop) break;
+        }
+        
+        if (isLoop) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// ─── Extract Text Tool Calls ──────────────────────────────────────────────────
+
+function extractTextToolCalls(content: string): ExtractedToolCall[] {
+  const calls: ExtractedToolCall[] = [];
+  const pattern1 = /<function\((\w+)\)>([\s\S]*?)(?:<\/function>)?/g;
+  let match;
+  while ((match = pattern1.exec(content)) !== null) {
+    try {
+      const name = match[1];
+      const argsText = match[2].trim();
+      const args = JSON.parse(argsText);
+      calls.push({
+        id: `text_call_${Math.random().toString(36).substring(2, 9)}`,
+        name,
+        args,
+        rawText: match[0]
+      });
+    } catch {}
+  }
+  
+  const pattern1b = /<function\((\w+)\)({[\s\S]*?})>(?:<\/function>)?/g;
+  pattern1b.lastIndex = 0;
+  while ((match = pattern1b.exec(content)) !== null) {
+    try {
+      const name = match[1];
+      const argsText = match[2].trim();
+      if (calls.some(c => c.rawText === match![0])) continue;
+      const args = JSON.parse(argsText);
+      calls.push({
+        id: `text_call_${Math.random().toString(36).substring(2, 9)}`,
+        name,
+        args,
+        rawText: match[0]
+      });
+    } catch {}
+  }
+
+  const pattern2 = /<function=(\w+)>({[\s\S]*?})<\/function>/g;
+  pattern2.lastIndex = 0;
+  while ((match = pattern2.exec(content)) !== null) {
+    try {
+      const name = match[1];
+      const args = JSON.parse(match[2]);
+      if (calls.some(c => c.rawText === match![0])) continue;
+      calls.push({
+        id: `text_call_${Math.random().toString(36).substring(2, 9)}`,
+        name,
+        args,
+        rawText: match[0]
+      });
+    } catch {}
+  }
+
+  return calls;
+}
+
+// ─── Gemini API client with Auto-Rotation Fallback ────────────────────────────
+
+async function callGeminiAPIWithRotation(
+  apiKey: string,
+  params: any,
+  maxRetries = 3,
+  initialDelayMs = 1500,
+  signal?: AbortSignal,
+  silent = false
+): Promise<{ data: any; modelUsed: string }> {
+  const rotationList = [
+    "gemini-2.0-flash",
+    "gemini-2.0-pro-exp",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it"
+  ];
+  
+  let currentModel = params.model;
+  let modelIndex = rotationList.indexOf(currentModel);
+  if (modelIndex === -1) {
+    modelIndex = 0; // Default if not in list
+  }
+  
+  let attempts = 0;
+  
+  while (attempts < maxRetries) {
+    if (signal?.aborted) {
+      const abortErr = new Error("The user aborted a request.");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    try {
+      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({ ...params, model: currentModel }),
+        signal
+      });
+      
+      if (!res.ok) {
+        const errText = await res.text();
+        const err = new Error(`Gemini API error (${res.status}): ${errText}`);
+        (err as any).status = res.status;
+        throw err;
+      }
+      
+      if (params.stream) {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accumulatedContent = "";
+        let accumulatedToolCalls: any[] = [];
+
+        const processChunk = (chunk: Uint8Array) => {
+          buffer += decoder.decode(chunk, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            if (trimmed === "data: [DONE]") break;
+            if (trimmed.startsWith("data: ")) {
+              try {
+                const parsed = JSON.parse(trimmed.slice(6));
+                const choice = parsed.choices?.[0];
+                if (!choice) continue;
+
+                const content = choice.delta?.content;
+                if (content) {
+                  accumulatedContent += content;
+                  if (!silent) {
+                    const maxLen = (process.stdout.columns || 80) - 20;
+                    let display = accumulatedContent.replace(/\r?\n/g, " ");
+                    if (display.length > maxLen) {
+                      display = "..." + display.slice(-maxLen + 3);
+                    }
+                    updateSpinner(chalk.dim("thinking: ") + chalk.gray(display));
+                  }
+                }
+
+                const toolCalls = choice.delta?.tool_calls;
+                if (toolCalls) {
+                  for (const tc of toolCalls) {
+                    const idx = tc.index ?? 0;
+                    if (!accumulatedToolCalls[idx]) {
+                      accumulatedToolCalls[idx] = {
+                        id: tc.id || "",
+                        type: "function",
+                        function: { name: "", arguments: "" }
+                      };
+                    }
+                    if (tc.id) accumulatedToolCalls[idx].id = tc.id;
+                    if (tc.function?.name) {
+                      accumulatedToolCalls[idx].function.name += tc.function.name;
+                    }
+                    if (tc.function?.arguments) {
+                      accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
+                    }
+                  }
+                }
+              } catch (e) {
+                // Ignore partial JSON parse errors
+              }
+            }
+          }
+        };
+
+        const bodyStream = res.body as any;
+        if (bodyStream && typeof bodyStream[Symbol.asyncIterator] === "function") {
+          for await (const chunk of bodyStream) {
+            if (signal?.aborted) {
+              const abortErr = new Error("The user aborted a request.");
+              abortErr.name = "AbortError";
+              throw abortErr;
+            }
+            processChunk(chunk);
+          }
+        } else if (bodyStream && typeof bodyStream.getReader === "function") {
+          const reader = bodyStream.getReader();
+          while (true) {
+            if (signal?.aborted) {
+              const abortErr = new Error("The user aborted a request.");
+              abortErr.name = "AbortError";
+              throw abortErr;
+            }
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) processChunk(value);
+          }
+        }
+
+        // Flush remaining buffer in case the final chunk didn't end with a newline
+        if (buffer.trim()) {
+          const trimmed = buffer.trim();
+          if (trimmed.startsWith("data: ") && trimmed !== "data: [DONE]") {
+            try {
+              const parsed = JSON.parse(trimmed.slice(6));
+              const choice = parsed.choices?.[0];
+              if (choice) {
+                const content = choice.delta?.content;
+                if (content) {
+                  accumulatedContent += content;
+                  if (!silent) {
+                    const maxLen = (process.stdout.columns || 80) - 20;
+                    let display = accumulatedContent.replace(/\r?\n/g, " ");
+                    if (display.length > maxLen) {
+                      display = "..." + display.slice(-maxLen + 3);
+                    }
+                    updateSpinner(chalk.dim("thinking: ") + chalk.gray(display));
+                  }
+                }
+                const toolCalls = choice.delta?.tool_calls;
+                if (toolCalls) {
+                  for (const tc of toolCalls) {
+                    const idx = tc.index ?? 0;
+                    if (!accumulatedToolCalls[idx]) {
+                      accumulatedToolCalls[idx] = {
+                        id: tc.id || "",
+                        type: "function",
+                        function: { name: "", arguments: "" }
+                      };
+                    }
+                    if (tc.id) accumulatedToolCalls[idx].id = tc.id;
+                    if (tc.function?.name) {
+                      accumulatedToolCalls[idx].function.name += tc.function.name;
+                    }
+                    if (tc.function?.arguments) {
+                      accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
+                    }
+                  }
+                }
+              }
+            } catch {}
+          }
+          buffer = "";
+        }
+
+        if (!silent) {
+          stopSpinner();
+          if (accumulatedToolCalls.length === 0 && accumulatedContent.trim() !== "") {
+            console.log(formatResponseText(accumulatedContent));
+          }
+        }
+
+        const finalResponse = {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: accumulatedContent,
+                tool_calls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls.filter(Boolean) : undefined
+              }
+            }
+          ]
+        };
+
+        return { data: finalResponse, modelUsed: currentModel };
+      }
+
+      const data = await res.json();
+      return { data, modelUsed: currentModel };
+    } catch (err: any) {
+      if (signal?.aborted || err?.name === "AbortError") {
+        throw err;
+      }
+      attempts++;
+      const status = err?.status;
+      const isRetryableError = status === 429 || status === 503 || (status >= 500 && status < 600) || !status;
+      const isModelError = status === 404 || status === 400;
+      
+      if (isRetryableError || isModelError) {
+        // Rotate model immediately if rate limit or model error occurred
+        if (modelIndex + 1 < rotationList.length) {
+          modelIndex++;
+          const nextModel = rotationList[modelIndex];
+          
+          if (!silent) {
+            stopSpinner();
+            let reason = "Rate limited";
+            if (isModelError) reason = "Model unavailable";
+            else if (status >= 500) reason = "Server error (5xx)";
+            console.log(chalk.hex('#ff9f0a')('⚠') + ' ' + chalk.gray(`${reason} on ${currentModel}. Rotating to ${nextModel}...`));
+            startSpinner("thinking...");
+          }
+
+          // Delay slightly on rate limits or server errors before sending next request
+          if (status === 429 || (status >= 500 && status < 600)) {
+            try {
+              await new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(resolve, 2000);
+                if (signal) {
+                  signal.addEventListener("abort", () => {
+                    clearTimeout(timer);
+                    const abortErr = new Error("The user aborted a request.");
+                    abortErr.name = "AbortError";
+                    reject(abortErr);
+                  });
+                }
+              });
+            } catch (err: any) {
+              if (err.name === "AbortError" || signal?.aborted) throw err;
+            }
+          }
+          
+          currentModel = nextModel;
+          attempts = 0; // reset retry counter for the fresh model
+          continue;
+        }
+        
+        // Otherwise do standard delay retry on same model ONLY if it is a transient/retryable error
+        if (isRetryableError && attempts < maxRetries) {
+          const delay = initialDelayMs * Math.pow(2, attempts - 1);
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, delay);
+            if (signal) {
+              const onAbort = () => {
+                clearTimeout(timer);
+                const abortErr = new Error("The user aborted a request.");
+                abortErr.name = "AbortError";
+                reject(abortErr);
+              };
+              signal.addEventListener("abort", onAbort);
+            }
+          });
+          continue;
+        }
+      }
+      throw err;
+    }
+  }
+  throw new Error("Request failed after all fallback rotations.");
+}
+
+// ─── Agent Class ─────────────────────────────────────────────────────────────
+
+export class Agent {
+  private apiKey: string;
+  private memory: Memory;
+  private model: string;
+  private memoryScope: AgentMemoryScope;
+  private confirmHandler?: (question: string) => Promise<boolean>;
+
+  constructor(
+    apiKey: string,
+    model: string = "gemini-2.5-flash",
+    memoryScope: AgentMemoryScope = "project",
+    confirmHandler?: (question: string) => Promise<boolean>
+  ) {
+    this.apiKey = apiKey;
+    this.memory = new Memory();
+    this.model = model;
+    this.memoryScope = memoryScope;
+    this.confirmHandler = confirmHandler;
+  }
+
+  clearMemory() {
+    this.memory.clear();
+  }
+
+  memoryStatus() {
+    return this.memory.summary();
+  }
+
+  getModel() {
+    return this.model;
+  }
+
+  setModel(model: string) {
+    this.model = model;
+  }
+
+  getApiKey() {
+    return this.apiKey;
+  }
+
+  setApiKey(key: string) {
+    this.apiKey = key;
+  }
+
+  async chat(userMessage: string, signal?: AbortSignal): Promise<void> {
+    try {
+      if (signal?.aborted) {
+        const abortErr = new Error("The user aborted a request.");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+
+      await this.memory.init(this.memoryScope, "coder", true);
+
+      if (signal?.aborted) {
+        const abortErr = new Error("The user aborted a request.");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+
+      // ── Phase 1: Input & Enriched Context Pre-Parsing ──────────────────────
+      startSpinner("thinking...");
+
+      const diagnostics = extractDiagnostics(userMessage);
+      let enrichedPrompt = userMessage;
+
+      if (diagnostics.length > 0) {
+        updateSpinner("resolving files & context...");
+        const contexts: string[] = [];
+
+        for (const diag of diagnostics) {
+          if (signal?.aborted) {
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+          const filePath = normalizeFilePath(diag.resource);
+          try {
+            const content = await fs.readFile(filePath, "utf-8");
+            const lines = content.split(/\r?\n/);
+            const startLine = Math.max(1, diag.startLineNumber - 10);
+            const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
+            
+            const slice = lines.slice(startLine - 1, endLine);
+            const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
+            
+            contexts.push(`File contents of ${filePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
+          } catch (err: any) {
+            try {
+              const relativePath = path.relative("/", filePath).replace(/^[a-zA-Z]:/, "").replace(/^\\+|^[//]+/, "");
+              const localContent = await fs.readFile(relativePath, "utf-8");
+              const lines = localContent.split(/\r?\n/);
+              const startLine = Math.max(1, diag.startLineNumber - 10);
+              const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
+              
+              const slice = lines.slice(startLine - 1, endLine);
+              const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
+              
+              contexts.push(`File contents of resolved path ${relativePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
+            } catch {
+              contexts.push(`[File Context: failed to read path ${filePath} - ${err.message}]`);
+            }
+          }
+        }
+
+        enrichedPrompt += "\n\n=== Enriched Code Context (Auto-Parsed) ===\n" + contexts.join("\n\n") + "\n===========================================";
+      }
+
+      // Auto-resolve any file paths explicitly mentioned in the user message
+      try {
+        const potentialPaths = extractFilePaths(userMessage);
+        const autoResolvedContexts: string[] = [];
+        
+        for (const rawPath of potentialPaths) {
+          // Skip if already in diagnostics to avoid duplication
+          if (diagnostics.some(d => d.resource.toLowerCase().includes(rawPath.toLowerCase()))) {
+            continue;
+          }
+          
+          const filePath = normalizeFilePath(rawPath);
+          try {
+            const stats = await fs.stat(filePath);
+            if (stats.isFile()) {
+              const content = await fs.readFile(filePath, "utf-8");
+              const lines = content.split(/\r?\n/);
+              const fileContentText = lines.length > 800
+                ? lines.slice(0, 800).join("\n") + "\n... [Content truncated: first 800 lines shown] ..."
+                : content;
+              autoResolvedContexts.push(`File: ${rawPath}\n\`\`\`\n${fileContentText}\n\`\`\``);
+            }
+          } catch {
+            try {
+              // Try resolving relative path if absolute resolution failed
+              const relativePath = path.relative("/", filePath).replace(/^[a-zA-Z]:/, "").replace(/^\\+|^[//]+/, "");
+              const stats = await fs.stat(relativePath);
+              if (stats.isFile()) {
+                const content = await fs.readFile(relativePath, "utf-8");
+                const lines = content.split(/\r?\n/);
+                const fileContentText = lines.length > 800
+                  ? lines.slice(0, 800).join("\n") + "\n... [Content truncated: first 800 lines shown] ..."
+                  : content;
+                autoResolvedContexts.push(`File: ${rawPath}\n\`\`\`\n${fileContentText}\n\`\`\``);
+              }
+            } catch {}
+          }
+        }
+        
+        if (autoResolvedContexts.length > 0) {
+          enrichedPrompt += "\n\n=== Auto-Resolved File Context ===\n" + autoResolvedContexts.join("\n\n") + "\n===================================";
+        }
+      } catch {}
+
+      this.memory.add({ role: "user", content: enrichedPrompt });
+
+      let iterations = 0;
+      const MAX_ITERATIONS = 12;
+      let waitCount = 0;
+      let emptyResponseRetries = 0;
+      let loopInterventions = 0;
+      const MAX_WAITS = 3;
+      const modifiedFiles = new Set<string>();
+      let cleanContent = "";
+      const stateHistory: string[] = [];
+      const thoughtHistory: string[] = [];
+
+      while (true) {
+        if (signal?.aborted) {
+          const abortErr = new Error("The user aborted a request.");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+
+        if (iterations >= MAX_ITERATIONS) {
+          if (waitCount < MAX_WAITS) {
+            waitCount++;
+            iterations = 0;
+            console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
+            startSpinner("thinking...");
+            // Silent wait for 30-40 seconds
+            const delayMs = 30000 + Math.random() * 10000;
+            const checkInterval = 100;
+            let elapsed = 0;
+            while (elapsed < delayMs) {
+              if (signal?.aborted) {
+                const abortErr = new Error("The user aborted a request.");
+                abortErr.name = "AbortError";
+                throw abortErr;
+              }
+              await new Promise(resolve => setTimeout(resolve, checkInterval));
+              elapsed += checkInterval;
+            }
+            continue;
+          } else {
+            break;
+          }
+        }
+
+        iterations++;
+
+        updateSpinner("thinking...");
+        const responseObj = await callGeminiAPIWithRotation(this.apiKey, {
+          model: this.model,
+          messages: this.memory.getAll() as any,
+          tools: TOOL_DEFINITIONS as any,
+          tool_choice: "auto",
+          temperature: 0.2,
+          stream: true,
+        }, 3, 1500, signal);
+        stopSpinner();
+
+        if (signal?.aborted) {
+          const abortErr = new Error("The user aborted a request.");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+
+        this.model = responseObj.modelUsed; // Persist successful model rotation
+        const response = responseObj.data;
+
+        const choice = response.choices[0];
+        const msg = choice.message;
+
+        // Extract text-based tool calls if native tool_calls is empty
+        let toolCalls = msg.tool_calls || [];
+        const extracted = extractTextToolCalls(msg.content ?? "");
+        
+        if (toolCalls.length === 0 && extracted.length > 0) {
+          toolCalls = extracted.map(e => ({
+            id: e.id,
+            type: "function",
+            function: {
+              name: e.name,
+              arguments: JSON.stringify(e.args)
+            }
+          }));
+        }
+
+        // Save assistant message to memory
+        const assistantMsg: Message = {
+          role: "assistant",
+          content: msg.content ?? "",
+          tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
+        this.memory.add(assistantMsg);
+
+        // Clean up text tool calls from the conversational output content
+        cleanContent = msg.content ?? "";
+        for (const call of extracted) {
+          cleanContent = cleanContent.replace(call.rawText, "");
+        }
+        cleanContent = cleanContent.trim();
+
+        // ── No tool calls → final answer ─────────────────────────────────────
+        if (toolCalls.length === 0) {
+          if (cleanContent === "") {
+            if (emptyResponseRetries < 3) {
+              emptyResponseRetries++;
+              console.log(chalk.hex('#ff9f0a')(`\n⚠ Warning: Received empty response from API. Retrying (attempt ${emptyResponseRetries}/3)...`));
+              this.memory.getAll().pop(); // remove empty assistant message
+              continue;
+            } else {
+              console.log(chalk.hex('#ff453a')('\n✕ error: Received consecutive empty responses from Gemini API. Exiting.'));
+              break;
+            }
+          }
+          break;
+        }
+
+        // Reset empty response retries on a successful non-empty turn
+        emptyResponseRetries = 0;
+
+        // ── Phase 2: Tool Execution ───────────────────────────────────────────
+        const statusLines: string[] = [];
+
+        for (const toolCall of toolCalls) {
+          if (signal?.aborted) {
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+          const name = toolCall.function.name;
+          let args: Record<string, any> = {};
+          try {
+            args = JSON.parse(toolCall.function.arguments);
+            if (args && typeof args === "object") {
+              if (args.filepath && !args.file_path) args.file_path = args.filepath;
+              if (args.path && !args.file_path) args.file_path = args.path;
+              if (args.dirpath && !args.dir_path) args.dir_path = args.dirpath;
+            }
+          } catch {}
+
+          // Render tool execution card
+          const badge = getToolBadge(name);
+          const target = getToolTargetDescription(name, args);
+          const details = getToolDetailsDescription(name, args);
+          console.log(`  ${badge}  ${chalk.gray(target)}`);
+          console.log(chalk.dim(`  ${details}`));
+
+          // Track created or modified files
+          if (name === "write_file" || name === "patch_file") {
+            if (args.file_path) {
+              modifiedFiles.add(path.normalize(args.file_path));
+            }
+          }
+
+          const result = await dispatchTool(name, args, this.confirmHandler, signal);
+          
+          if (signal?.aborted) {
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+
+          // Generate outcome result status line
+          const isError = result.startsWith("ERROR:");
+          if (isError) {
+            statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(result.slice(6).trim())}`);
+          } else {
+            statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
+          }
+
+          // Truncate result if it is extremely large to prevent context/token overflow
+          const MAX_TOOL_OUTPUT = 60000;
+          let toolResult = result;
+          if (toolResult.length > MAX_TOOL_OUTPUT) {
+            toolResult = toolResult.slice(0, MAX_TOOL_OUTPUT) + `\n\n... [Tool output truncated: total length was ${toolResult.length} characters] ...`;
+          }
+
+          this.memory.add({
+            role: "tool",
+            content: toolResult,
+            tool_call_id: toolCall.id,
+            name,
+          });
+        }
+
+        // Stream results status lines
+        console.log("");
+        for (const line of statusLines) {
+          console.log(line);
+        }
+
+        // Loop detection & intervention
+        const currentKey = getLoopCheckKey(toolCalls);
+        const tempHistory = [...stateHistory, currentKey];
+        const currentThought = msg.content || "";
+        const tempThoughtHistory = [...thoughtHistory, currentThought];
+
+        let loopTriggered = false;
+        if (hasRepeatingCycle(tempHistory) || hasRepeatingThoughtCycle(tempThoughtHistory)) {
+          loopTriggered = true;
+        }
+
+        if (loopTriggered) {
+          loopInterventions++;
+          if (loopInterventions >= 2) {
+            console.log(chalk.hex('#ff453a')('\n✕ Loop intervention failed: Coder is stuck in an execution loop. Exiting to prompt.'));
+            break;
+          }
+          const originalGoal = this.memory.getAll().find(m => m.role === "user")?.content || userMessage;
+          const warningMessage = `⚠️ [LOOP DETECTED & CONTEXT RESET] You got stuck in a repeating thinking/execution loop. To break the loop, all intermediate repetitive chat context has been discarded.
+
+Here is your original goal:
+"${originalGoal}"
+
+Please start fresh. Re-evaluate your strategy, check other files, run different commands, or ask the user for clarification directly. Do NOT repeat the same failed tool calls.`;
+          
+          console.log(chalk.hex('#ff9f0a')('\n⚠ Loop detected! Compressing memory and resetting context window...'));
+          (this.memory as any).resetToInitialPrompt(warningMessage);
+          stateHistory.length = 0; // Reset history to allow a fresh start
+          thoughtHistory.length = 0;
+        } else {
+          stateHistory.push(currentKey);
+          if (currentThought.trim().length > 10) {
+            thoughtHistory.push(currentThought);
+          }
+          if (loopInterventions > 0) loopInterventions = 0;
+        }
+
+        if (iterations < MAX_ITERATIONS) {
+          console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
+          startSpinner("thinking...");
+        }
+      }
+
+      // Output modified files metadata line if applicable
+      if (modifiedFiles.size > 0) {
+        console.log(chalk.dim('─') + ' ' + chalk.dim(`${modifiedFiles.size} file(s) modified`));
+      }
+
+      // ── Phase 3: Final Agent Response ───────────────────────────────────────
+      // Content has already been streamed in real-time.
+
+      if (iterations >= MAX_ITERATIONS) {
+        console.log(chalk.hex('#ff453a')('✕ error'));
+        console.log(chalk.dim('  Max tool iterations reached.'));
+      }
+
+      // Auto-update persistent memory in the background (fire and forget)
+      this.autoUpdateMemory().catch(() => {});
+    } finally {
+      stopSpinner();
+    }
+  }
+
+  async autoUpdateMemory(): Promise<void> {
+    try {
+      const memoryFile = getAgentMemoryEntrypoint("coder", this.memoryScope);
+      let existingMemory = "";
+      try {
+        existingMemory = await fs.readFile(memoryFile, "utf-8");
+      } catch (err: any) {
+        if (err.code !== "ENOENT") {
+          return;
+        }
+      }
+
+      const allMessages = this.memory.getAll();
+      if (allMessages.length <= 1) return;
+
+      const prompt = `You are a memory manager for the CLI coding agent.
+Your task is to update the persistent agent memory file based on the recent conversation history.
+
+Here is the current memory file content:
+---
+${existingMemory}
+---
+
+Here is the recent conversation history:
+---
+${JSON.stringify(allMessages.slice(1).map(m => ({ role: m.role, content: m.content || JSON.stringify(m.tool_calls) })))}
+---
+
+Instructions:
+1. Review the conversation history and extract any important new project setup details, style preferences, build/test commands, package quirks, or persistent instructions that should be remembered for future sessions.
+2. Maintain and update the "## File-to-Data Map" section. If any files were read, modified, created, or discussed, verify if they are listed in the map. If not, add them with their relative path and a brief 1-sentence description of the data, logic, or functions they contain. If they are already listed but their content/purpose changed, update their description.
+3. Integrate these new learnings and file catalog updates into the existing memory structure. Keep existing useful learnings/preferences, but clean up duplicates or obsolete info.
+4. Keep the content concise, clean, and formatted in Markdown.
+5. If there are no new learnings, setup details, file updates, or instructions in the conversation, output EXACTLY the existing memory content. Do not add conversational text, just output the updated/existing markdown content.`;
+
+      const responseObj = await callGeminiAPIWithRotation(this.apiKey, {
+        model: this.model,
+        messages: [{ role: "user", content: prompt }],
+        temperature: 0.1,
+      }, 3, 1500, undefined, true);
+
+      let newMemory = responseObj.data.choices[0].message.content?.trim() || "";
+      if (newMemory.startsWith("```markdown")) {
+        newMemory = newMemory.slice(11).trim();
+      }
+      if (newMemory.startsWith("```")) {
+        newMemory = newMemory.slice(3).trim();
+      }
+      if (newMemory.endsWith("```")) {
+        newMemory = newMemory.slice(0, -3).trim();
+      }
+
+      if (newMemory && newMemory !== existingMemory.trim()) {
+        await fs.writeFile(memoryFile, newMemory, "utf-8");
+      }
+    } catch {
+      // Fail silently to avoid interrupting the main interaction
+    }
+  }
+}

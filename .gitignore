@@ -5,3 +5,10 @@ dist/
 .coder/agent-memory-local/
 .groq-agent/agent-memory-local/
 .gemini-agent/agent-memory-local/
+
+# Python compiled files
+__pycache__/
+*.pyc
+
+# Java compiled files
+*.class

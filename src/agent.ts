@@ -3,6 +3,7 @@ import * as path from "path";
 import * as fs from "fs/promises";
 import { TOOL_DEFINITIONS, dispatchTool } from "./tools.js";
 import { Memory, Message, AgentMemoryScope, getAgentMemoryEntrypoint } from "./memory.js";
+import { getProviderApiKey } from "./config.js";
 
 interface ExtractedToolCall {
   id: string;
@@ -447,29 +448,123 @@ function extractTextToolCalls(content: string): ExtractedToolCall[] {
 
 // ─── Gemini API client with Auto-Rotation Fallback ────────────────────────────
 
-async function callGeminiAPIWithRotation(
-  apiKey: string,
+const lastRequestTimestamps: Record<string, number> = {};
+
+function getProviderAndModel(modelName: string): { provider: string; model: string } {
+  const lowercase = modelName.toLowerCase();
+  if (lowercase.startsWith("groq/")) {
+    return { provider: "groq", model: modelName.slice(5) };
+  }
+  if (lowercase.startsWith("mistral/")) {
+    return { provider: "mistral", model: modelName.slice(8) };
+  }
+  if (lowercase.startsWith("openrouter/")) {
+    return { provider: "openrouter", model: modelName.slice(11) };
+  }
+  if (lowercase.startsWith("nvidia/")) {
+    return { provider: "nvidia", model: modelName.slice(7) };
+  }
+  if (lowercase.startsWith("github/")) {
+    return { provider: "github", model: modelName.slice(7) };
+  }
+  return { provider: "gemini", model: modelName };
+}
+
+function getProviderEndpoint(provider: string): string {
+  switch (provider) {
+    case "gemini":
+      return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+    case "groq":
+      return "https://api.groq.com/openai/v1/chat/completions";
+    case "mistral":
+      return "https://api.mistral.ai/v1/chat/completions";
+    case "openrouter":
+      return "https://openrouter.ai/api/v1/chat/completions";
+    case "nvidia":
+      return "https://integrate.api.nvidia.com/v1/chat/completions";
+    case "github":
+      return "https://models.inference.ai.azure.com/chat/completions";
+  }
+  return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+}
+
+function getRequiredDelayMs(provider: string, model: string): number {
+  const lowercaseModel = model.toLowerCase();
+  switch (provider) {
+    case "gemini":
+      if (lowercaseModel.includes("pro")) {
+        return 30000; // 30s for Pro (2 RPM)
+      }
+      return 4000; // 4s for Flash (15 RPM)
+    case "groq":
+      return 2000; // 2s (30 RPM)
+    case "mistral":
+      return 1500; // 1.5s (1 request/second + buffer)
+    case "openrouter":
+      return 5000; // 5s for free/shared queue
+    case "nvidia":
+      return 2000; // 2s (40 RPM)
+    case "github":
+      if (lowercaseModel.includes("sonnet") || lowercaseModel.includes("gpt-4o")) {
+        return 30000; // 30s for flagship (50 RPD)
+      }
+      return 6000; // 6s for open-weights (150 RPD)
+  }
+  return 2000; // default fallback
+}
+
+const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
+  gemini: [
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+    "gemini-2.0-flash",
+    "gemini-2.0-pro-exp"
+  ],
+  groq: [
+    "groq/llama-3.3-70b-specdec",
+    "groq/gemma-2-9b-it"
+  ],
+  mistral: [
+    "mistral/codestral",
+    "mistral/mistral-large-latest"
+  ],
+  openrouter: [
+    "openrouter/qwen/qwen-2.5-coder-32b-instruct:free",
+    "openrouter/deepseek/deepseek-r1:free",
+    "openrouter/meta-llama/llama-3.3-70b-instruct:free"
+  ],
+  nvidia: [
+    "nvidia/qwen-2.5-coder-32b-instruct",
+    "nvidia/deepseek-r1",
+    "nvidia/meta/llama-3.3-70b-instruct"
+  ],
+  github: [
+    "github/claude-3.5-sonnet",
+    "github/gpt-4o",
+    "github/meta-llama-3.3-70b-instruct"
+  ]
+};
+
+async function callAPIWithRotationAndThrottling(
+  defaultApiKey: string,
   params: any,
   maxRetries = 3,
   initialDelayMs = 1500,
   signal?: AbortSignal,
   silent = false
 ): Promise<{ data: any; modelUsed: string }> {
-  const rotationList = [
-    "gemini-2.0-flash",
-    "gemini-2.0-pro-exp",
-    "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
-    "gemma-4-31b-it",
-    "gemma-4-26b-a4b-it"
-  ];
+  const { provider: initialProvider } = getProviderAndModel(params.model);
+  let rotationList = DEFAULT_ROTATION_MAP[initialProvider] || DEFAULT_ROTATION_MAP.gemini;
   
   let currentModel = params.model;
   let modelIndex = rotationList.indexOf(currentModel);
   if (modelIndex === -1) {
-    modelIndex = 0; // Default if not in list
+    rotationList = [currentModel, ...rotationList];
+    modelIndex = 0;
   }
   
   let attempts = 0;
@@ -481,20 +576,59 @@ async function callGeminiAPIWithRotation(
       throw abortErr;
     }
 
+    const { provider, model: actualModelName } = getProviderAndModel(currentModel);
+    const providerKey = await getProviderApiKey(provider) || defaultApiKey;
+    if (!providerKey) {
+      throw new Error(`API key for provider '${provider}' is missing. Please set it using: /key ${provider} <api_key>`);
+    }
+
+    // Apply rate-limiting throttle cooldown
+    const requiredDelay = getRequiredDelayMs(provider, actualModelName);
+    const lastRequestTime = lastRequestTimestamps[provider] || 0;
+    const elapsed = Date.now() - lastRequestTime;
+    
+    if (elapsed < requiredDelay) {
+      const waitMs = requiredDelay - elapsed;
+      if (!silent) {
+        updateSpinner("thinking...");
+      }
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, waitMs);
+        if (signal) {
+          const onAbort = () => {
+            clearTimeout(timer);
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            reject(abortErr);
+          };
+          signal.addEventListener("abort", onAbort);
+        }
+      });
+    }
+
+    lastRequestTimestamps[provider] = Date.now();
+
     try {
-      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+      const endpoint = getProviderEndpoint(provider);
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${providerKey}`
+      };
+      if (provider === "openrouter") {
+        headers["HTTP-Referer"] = "https://github.com/google/antigravity";
+        headers["X-Title"] = "Coder Agent";
+      }
+
+      const res = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({ ...params, model: currentModel }),
+        headers,
+        body: JSON.stringify({ ...params, model: actualModelName }),
         signal
       });
       
       if (!res.ok) {
         const errText = await res.text();
-        const err = new Error(`Gemini API error (${res.status}): ${errText}`);
+        const err = new Error(`${provider.toUpperCase()} API error (${res.status}): ${errText}`);
         (err as any).status = res.status;
         throw err;
       }
@@ -664,7 +798,6 @@ async function callGeminiAPIWithRotation(
       const isModelError = status === 404 || status === 400;
       
       if (isRetryableError || isModelError) {
-        // Rotate model immediately if rate limit or model error occurred
         if (modelIndex + 1 < rotationList.length) {
           modelIndex++;
           const nextModel = rotationList[modelIndex];
@@ -928,7 +1061,7 @@ export class Agent {
         iterations++;
 
         updateSpinner("thinking...");
-        const responseObj = await callGeminiAPIWithRotation(this.apiKey, {
+        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
           model: this.model,
           messages: this.memory.getAll() as any,
           tools: TOOL_DEFINITIONS as any,
@@ -1168,7 +1301,7 @@ Instructions:
 4. Keep the content concise, clean, and formatted in Markdown.
 5. If there are no new learnings, setup details, file updates, or instructions in the conversation, output EXACTLY the existing memory content. Do not add conversational text, just output the updated/existing markdown content.`;
 
-      const responseObj = await callGeminiAPIWithRotation(this.apiKey, {
+      const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
         model: this.model,
         messages: [{ role: "user", content: prompt }],
         temperature: 0.1,

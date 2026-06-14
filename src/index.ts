@@ -4,7 +4,7 @@ import * as readline from "readline";
 import chalk from "chalk";
 import figlet from "figlet";
 import { Agent } from "./agent.js";
-import { getStoredApiKey, saveApiKey, getStoredModel, saveModel, getLastUsedInfo, saveLastUsedInfo } from "./config.js";
+import { getStoredApiKey, saveApiKey, getStoredModel, saveModel, getLastUsedInfo, saveLastUsedInfo, getProviderApiKey } from "./config.js";
 import { AgentMemoryScope } from "./memory.js";
 
 const require = createRequire(import.meta.url);
@@ -21,6 +21,12 @@ const VALID_MODELS = [
   "gemma-4-31b-it",
   "gemma-4-26b-a4b-it"
 ];
+
+function isValidModel(modelName: string): boolean {
+  if (VALID_MODELS.includes(modelName)) return true;
+  const prefixes = ["groq/", "mistral/", "openrouter/", "nvidia/", "github/"];
+  return prefixes.some(prefix => modelName.toLowerCase().startsWith(prefix));
+}
 
 function printBanner(modelName: string) {
   console.clear();
@@ -95,6 +101,14 @@ function printHelp() {
   console.log(chalk.white("    gemma-4-26b-a4b-it             — Gemma 4 26B Mixture-of-Experts"));
   console.log(chalk.white("    gemini-2.0-flash               — (Deprecated) Ultra-fast, lightweight"));
   console.log(chalk.white("    gemini-2.0-pro-exp             — (Deprecated) Experimental reasoning"));
+  console.log("");
+  console.log(chalk.gray("  Popular Multi-Provider Models (prefixed with provider/):"));
+  console.log(chalk.white("    groq/llama-3.3-70b-specdec     — Groq Llama 3.3 70B (extremely fast)"));
+  console.log(chalk.white("    mistral/codestral              — Mistral Codestral (highly rated coding model)"));
+  console.log(chalk.white("    openrouter/qwen/qwen-2.5-coder-32b-instruct:free — OpenRouter Qwen 2.5 Coder Free"));
+  console.log(chalk.white("    openrouter/deepseek/deepseek-r1:free             — OpenRouter DeepSeek R1 Free"));
+  console.log(chalk.white("    nvidia/qwen-2.5-coder-32b-instruct              — NVIDIA NIM Qwen 2.5 Coder 32B"));
+  console.log(chalk.white("    github/claude-3.5-sonnet       — GitHub Claude 3.5 Sonnet (requires GitHub token)"));
   console.log("");
 }
 
@@ -188,13 +202,13 @@ async function main() {
 
   const storedModel = await getStoredModel();
   let defaultModel = "gemini-2.5-flash";
-  if (storedModel && VALID_MODELS.includes(storedModel)) {
+  if (storedModel && isValidModel(storedModel)) {
     defaultModel = storedModel;
   }
   
-  if (tempModel && !VALID_MODELS.includes(tempModel)) {
+  if (tempModel && !isValidModel(tempModel)) {
     console.log(chalk.hex('#ff453a')('✕ error'));
-    console.log(chalk.dim(`  Invalid model: ${tempModel}. Choose one of: ${VALID_MODELS.join(", ")}`));
+    console.log(chalk.dim(`  Invalid model: ${tempModel}. Choose one of: ${VALID_MODELS.join(", ")} or prefix with groq/, mistral/, openrouter/, nvidia/, github/`));
     process.exit(1);
   }
   
@@ -349,7 +363,7 @@ async function main() {
         console.log();
         console.log(chalk.dim("  Available Commands:"));
         console.log(`  ${chalk.hex('#0a84ff')('/model')} ${chalk.gray('[name]')} ${chalk.dim('— View active model or switch to [name]')}`);
-        console.log(`  ${chalk.hex('#0a84ff')('/key')}   ${chalk.gray('[api_key]')} ${chalk.dim('— Set/save your Gemini API Key globally')}`);
+        console.log(`  ${chalk.hex('#0a84ff')('/key')}   ${chalk.gray('[provider] [api_key]')} ${chalk.dim('— Set/save API keys globally')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/clear')}        ${chalk.dim('— Wipe conversation memory')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/status')}       ${chalk.dim('— Show active model and memory usage')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/help')}         ${chalk.dim('— Show help screen')}`);
@@ -394,15 +408,15 @@ async function main() {
       const parts = trimmed.split(/\s+/);
       if (parts.length === 1) {
         console.log(chalk.dim(`model   `) + chalk.gray(agent.getModel()));
-        console.log(chalk.gray(`options `) + chalk.gray(VALID_MODELS.join(" · ")));
+        console.log(chalk.gray(`options `) + chalk.gray(VALID_MODELS.join(" · ") + " · groq/... · mistral/... · openrouter/... · nvidia/... · github/..."));
       } else {
         const newModel = parts[1];
-        if (VALID_MODELS.includes(newModel)) {
+        if (isValidModel(newModel)) {
           agent.setModel(newModel);
           console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`Switched model to: ${newModel}`));
         } else {
           console.log(chalk.hex('#ff453a')('✕ error'));
-          console.log(chalk.dim(`  Model must be one of: ${VALID_MODELS.join(" · ")}`));
+          console.log(chalk.dim(`  Model must be one of: ${VALID_MODELS.join(" · ")} or prefixed with groq/, mistral/, openrouter/, nvidia/, github/`));
         }
       }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
@@ -412,21 +426,40 @@ async function main() {
     if (trimmed.startsWith("/key")) {
       const parts = trimmed.split(/\s+/);
       if (parts.length === 1) {
-        const keyToCheck = agent.getApiKey();
-        if (keyToCheck) {
-          const masked = keyToCheck.slice(0, 7) + "..." + keyToCheck.slice(-4);
-          console.log(chalk.dim(`  Gemini API Key is set: `) + chalk.gray(masked));
-        } else {
-          console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(' — Gemini API Key is missing. Set it using: /key <your_api_key>'));
+        const providers = ["gemini", "groq", "mistral", "openrouter", "nvidia", "github"];
+        console.log(chalk.white.bold("\n  Stored API Keys:"));
+        for (const p of providers) {
+          const keyToCheck = await getProviderApiKey(p);
+          if (keyToCheck) {
+            const masked = keyToCheck.slice(0, 7) + "..." + keyToCheck.slice(-4);
+            console.log(`    ${chalk.dim(p.toUpperCase().padEnd(10))} : ${chalk.gray(masked)}`);
+          } else {
+            console.log(`    ${chalk.dim(p.toUpperCase().padEnd(10))} : ${chalk.hex('#ff453a')('missing')}`);
+          }
         }
-      } else {
+        console.log(chalk.dim("\n  To set a key, use: /key <provider> <api_key> (e.g. /key groq gsk_...)"));
+        console.log(chalk.dim("  Or set it in environment (e.g. GEMINI_API_KEY, GROQ_API_KEY, etc.)\n"));
+      } else if (parts.length === 2) {
         const newKey = parts[1].trim();
         if (!newKey) {
           console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(' — API Key cannot be empty.'));
         } else {
-          await saveApiKey(newKey);
+          await saveApiKey(newKey, "gemini");
           agent.setApiKey(newKey);
           console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray('Gemini API Key saved and set successfully.'));
+        }
+      } else {
+        const provider = parts[1].toLowerCase();
+        const newKey = parts[2].trim();
+        const validProviders = ["gemini", "groq", "mistral", "openrouter", "nvidia", "github"];
+        if (!validProviders.includes(provider)) {
+          console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(` — Invalid provider. Choose one of: ${validProviders.join(", ")}`));
+        } else {
+          await saveApiKey(newKey, provider);
+          if (provider === "gemini") {
+            agent.setApiKey(newKey);
+          }
+          console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`${provider.toUpperCase()} API Key saved and set successfully.`));
         }
       }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }

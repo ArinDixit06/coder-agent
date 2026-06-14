@@ -11,6 +11,11 @@ interface Config {
   defaultModel?: string;
   lastUsedVersion?: string;
   lastUsedTime?: number;
+  groqApiKey?: string;
+  mistralApiKey?: string;
+  openrouterApiKey?: string;
+  nvidiaApiKey?: string;
+  githubApiKey?: string;
 }
 
 async function readConfig(): Promise<Config> {
@@ -60,15 +65,40 @@ async function writeConfig(config: Config): Promise<void> {
   }
 }
 
-export async function getStoredApiKey(): Promise<string | undefined> {
+export async function getStoredApiKey(provider?: string): Promise<string | undefined> {
   const config = await readConfig();
-  return config.geminiApiKey;
+  const p = provider?.toLowerCase();
+  if (!p || p === "gemini") return config.geminiApiKey;
+  if (p === "groq") return config.groqApiKey;
+  if (p === "mistral") return config.mistralApiKey;
+  if (p === "openrouter") return config.openrouterApiKey;
+  if (p === "nvidia") return config.nvidiaApiKey;
+  if (p === "github") return config.githubApiKey;
+  return undefined;
 }
 
-export async function saveApiKey(apiKey: string): Promise<void> {
+export async function saveApiKey(apiKey: string, provider?: string): Promise<void> {
   const config = await readConfig();
-  config.geminiApiKey = apiKey.trim();
+  const trimmed = apiKey.trim();
+  const p = provider?.toLowerCase();
+  if (!p || p === "gemini") config.geminiApiKey = trimmed;
+  else if (p === "groq") config.groqApiKey = trimmed;
+  else if (p === "mistral") config.mistralApiKey = trimmed;
+  else if (p === "openrouter") config.openrouterApiKey = trimmed;
+  else if (p === "nvidia") config.nvidiaApiKey = trimmed;
+  else if (p === "github") config.githubApiKey = trimmed;
   await writeConfig(config);
+}
+
+export async function getProviderApiKey(provider: string): Promise<string | undefined> {
+  const p = provider.toLowerCase();
+  if (p === "gemini") return process.env.GEMINI_API_KEY || await getStoredApiKey("gemini");
+  if (p === "groq") return process.env.GROQ_API_KEY || await getStoredApiKey("groq");
+  if (p === "mistral") return process.env.MISTRAL_API_KEY || await getStoredApiKey("mistral");
+  if (p === "openrouter") return process.env.OPENROUTER_API_KEY || await getStoredApiKey("openrouter");
+  if (p === "nvidia") return process.env.NVIDIA_API_KEY || await getStoredApiKey("nvidia");
+  if (p === "github") return process.env.GITHUB_API_KEY || process.env.GITHUB_TOKEN || await getStoredApiKey("github");
+  return undefined;
 }
 
 export async function getStoredModel(): Promise<string | undefined> {
@@ -83,14 +113,11 @@ export async function saveModel(model: string): Promise<void> {
 }
 
 export async function getStoredGeminiApiKey(): Promise<string | undefined> {
-  const config = await readConfig();
-  return config.geminiApiKey;
+  return getStoredApiKey("gemini");
 }
 
 export async function saveGeminiApiKey(geminiApiKey: string): Promise<void> {
-  const config = await readConfig();
-  config.geminiApiKey = geminiApiKey.trim();
-  await writeConfig(config);
+  await saveApiKey(geminiApiKey, "gemini");
 }
 
 export async function getLastUsedInfo(): Promise<{ lastUsedVersion?: string; lastUsedTime?: number }> {

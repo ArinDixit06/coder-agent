@@ -195,6 +195,20 @@ export const TOOL_DEFINITIONS = [
         required: ["file_path", "target_code", "replacement_code"]
       }
     },
+  },
+  {
+    type: "function",
+    function: {
+      name: "find_symbols",
+      description: "Extract an outline of classes, functions, methods, interfaces, types, or imports in a file to understand its structure without reading the whole file.",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "Absolute or relative path to the file" }
+        },
+        required: ["file_path"]
+      }
+    }
   }
 ] as const;
 
@@ -471,6 +485,146 @@ export async function patch_file({ file_path, target_code, replacement_code }: {
   }
 }
 
+export async function find_symbols({ file_path }: { file_path: string }): Promise<string> {
+  try {
+    if (!isPathSafe(file_path)) {
+      return `ERROR: Access to files outside the project workspace is denied for security reasons.`;
+    }
+    const targetPath = normalizeFilePath(file_path);
+    const content = await fs.readFile(targetPath, "utf-8");
+    const lines = content.split(/\r?\n/);
+    
+    const ext = path.extname(targetPath).toLowerCase();
+    const symbols: string[] = [];
+
+    // Simple robust regex parsers for different file types
+    if ([".js", ".jsx", ".ts", ".tsx"].includes(ext)) {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        // Skip comment lines
+        if (line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) continue;
+        
+        // Classes
+        if (/\bclass\s+([a-zA-Z0-9_$]+)/.test(line)) {
+          const match = line.match(/\bclass\s+([a-zA-Z0-9_$]+)/);
+          symbols.push(`Line ${i + 1}: class ${match?.[1]}`);
+        }
+        // Interfaces / Types
+        else if (/\b(interface|type)\s+([a-zA-Z0-9_$]+)/.test(line)) {
+          const match = line.match(/\b(interface|type)\s+([a-zA-Z0-9_$]+)/);
+          symbols.push(`Line ${i + 1}: ${match?.[1]} ${match?.[2]}`);
+        }
+        // Functions
+        else if (/\b(async\s+)?function\s+([a-zA-Z0-9_$]+)/.test(line)) {
+          const match = line.match(/\b(async\s+)?function\s+([a-zA-Z0-9_$]+)/);
+          symbols.push(`Line ${i + 1}: function ${match?.[2]}`);
+        }
+        // Arrow functions / assigned functions
+        else if (/\b(const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(async\s*)?\([^)]*\)\s*=>/.test(line)) {
+          const match = line.match(/\b(const|let|var)\s+([a-zA-Z0-9_$]+)/);
+          symbols.push(`Line ${i + 1}: arrow function ${match?.[2]}`);
+        }
+        // Class methods / object properties that look like methods
+        else if (/^\s*(public|private|protected|async|static|\*)*\s*([a-zA-Z0-9_$]+)\s*\([^)]*\)\s*(\{)?\s*$/.test(lines[i])) {
+          const match = lines[i].match(/^\s*(public|private|protected|async|static|\*)*\s*([a-zA-Z0-9_$]+)\s*\(/);
+          if (match && !["if", "for", "while", "switch", "catch"].includes(match[2])) {
+            symbols.push(`Line ${i + 1}: method ${match[2]}`);
+          }
+        }
+      }
+    } else if (ext === ".py") {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim().startsWith("#")) continue;
+        
+        // def function/method
+        if (/^\s*def\s+([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/^\s*def\s+([a-zA-Z0-9_]+)/);
+          const indent = line.match(/^\s*/)?.[0].length || 0;
+          const typeStr = indent > 0 ? "method" : "function";
+          symbols.push(`Line ${i + 1}: ${typeStr} ${match?.[1]}`);
+        }
+        // class
+        else if (/^\s*class\s+([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/^\s*class\s+([a-zA-Z0-9_]+)/);
+          symbols.push(`Line ${i + 1}: class ${match?.[1]}`);
+        }
+      }
+    } else if (ext === ".go") {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("//") || line.startsWith("/*")) continue;
+        
+        // func definition
+        if (/^func\s+(?:\([^)]+\)\s+)?([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/^func\s+(?:\([^)]+\)\s+)?([a-zA-Z0-9_]+)/);
+          symbols.push(`Line ${i + 1}: func ${match?.[1]}`);
+        }
+        // type struct/interface definition
+        else if (/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)/.test(line)) {
+          const match = line.match(/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)/);
+          symbols.push(`Line ${i + 1}: type ${match?.[1]} (${match?.[2]})`);
+        }
+      }
+    } else if (ext === ".rs") {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("//") || line.startsWith("/*")) continue;
+        
+        // fn
+        if (/^(pub\s+)?(async\s+)?fn\s+([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/fn\s+([a-zA-Z0-9_]+)/);
+          symbols.push(`Line ${i + 1}: fn ${match?.[1]}`);
+        }
+        // struct/enum/trait/mod
+        else if (/^(pub\s+)?(struct|enum|trait|mod)\s+([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/(struct|enum|trait|mod)\s+([a-zA-Z0-9_]+)/);
+          symbols.push(`Line ${i + 1}: ${match?.[1]} ${match?.[2]}`);
+        }
+        // impl
+        else if (/^impl\b/.test(line)) {
+          symbols.push(`Line ${i + 1}: ${line.replace(/\s*\{.*$/, "")}`);
+        }
+      }
+    } else if ([".java", ".cs"].includes(ext)) {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("//") || line.startsWith("/*") || line.startsWith("*")) continue;
+        
+        // class/interface/enum
+        if (/\b(class|interface|enum)\s+([a-zA-Z0-9_]+)/.test(line)) {
+          const match = line.match(/\b(class|interface|enum)\s+([a-zA-Z0-9_]+)/);
+          symbols.push(`Line ${i + 1}: ${match?.[1]} ${match?.[2]}`);
+        }
+        // methods (heuristic: contains public/private/protected/static/internal and parentheses)
+        else if (/\b(public|private|protected|internal|static|\s)+\s+([a-zA-Z0-9_<>]+\s+)?([a-zA-Z0-9_]+)\s*\([^)]*\)/.test(line)) {
+          const match = line.match(/([a-zA-Z0-9_]+)\s*\(/);
+          if (match && !["if", "for", "while", "switch", "catch"].includes(match[1])) {
+            symbols.push(`Line ${i + 1}: method ${match[1]}`);
+          }
+        }
+      }
+    } else if (ext === ".css") {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("/*")) continue;
+        // Rulesets/Selectors
+        if (/^([.#a-zA-Z0-9_:-][^{,]+)(?:,\s*.*?)*\s*\{/.test(line)) {
+          const match = line.match(/^([^{]+)/);
+          symbols.push(`Line ${i + 1}: css ruleset ${match?.[1].trim()}`);
+        }
+      }
+    }
+
+    if (symbols.length === 0) {
+      return `No key symbols found in ${file_path}. Try reading the file contents directly.`;
+    }
+    return `[Outline of ${file_path} - Found ${symbols.length} symbols]\n` + symbols.join("\n");
+  } catch (e: any) {
+    return `ERROR: ${e.message}`;
+  }
+}
+
 // ─── Dispatcher ──────────────────────────────────────────────────────────────
 
 export async function dispatchTool(
@@ -489,6 +643,7 @@ export async function dispatchTool(
     case "read_file_lines": return read_file_lines(args as any);
     case "search_grep":    return search_grep(args as any);
     case "patch_file":     return patch_file(args as any);
+    case "find_symbols":    return find_symbols(args as any);
     default:               return `Unknown tool: ${name}`;
   }
 }

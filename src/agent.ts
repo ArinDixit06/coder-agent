@@ -144,6 +144,7 @@ function getToolBadge(name: string): string {
   switch (name) {
     case "read_file":
     case "read_file_lines":
+    case "find_symbols":
       return blue("[read]  ");
     case "write_file":
     case "patch_file":
@@ -164,6 +165,7 @@ function getToolTargetDescription(name: string, args: any): string {
   switch (name) {
     case "read_file":
     case "read_file_lines":
+    case "find_symbols":
     case "write_file":
     case "patch_file":
       return args.file_path || "unknown file";
@@ -188,6 +190,8 @@ function getToolDetailsDescription(name: string, args: any): string {
       return "read entire file";
     case "read_file_lines":
       return `lines ${args.start_line}–${args.end_line}`;
+    case "find_symbols":
+      return "extract structural symbols";
     case "write_file":
       return `write ${args.content?.length || 0} chars`;
     case "patch_file":
@@ -213,6 +217,9 @@ function getToolSuccessSummary(name: string, args: any, result: string): string 
       return `read ${args.file_path} (${result.length} chars)`;
     case "read_file_lines":
       return `read lines ${args.start_line}–${args.end_line} in ${args.file_path}`;
+    case "find_symbols":
+      const symbolCount = result.split("\n").length - 1;
+      return `extracted ${symbolCount} symbols from ${args.file_path}`;
     case "write_file":
       return `written changes to ${args.file_path}`;
     case "patch_file":
@@ -1259,8 +1266,11 @@ Please start fresh. Re-evaluate your strategy, check other files, run different 
         console.log(chalk.dim('  Max tool iterations reached.'));
       }
 
-      // Auto-update persistent memory in the background (fire and forget)
-      this.autoUpdateMemory().catch(() => {});
+      // Auto-update persistent memory (awaited to guarantee write completion before exiting)
+      try {
+        startSpinner("saving persistent memory...");
+        await this.autoUpdateMemory();
+      } catch {}
     } finally {
       stopSpinner();
     }
@@ -1280,6 +1290,13 @@ Please start fresh. Re-evaluate your strategy, check other files, run different 
 
       const allMessages = this.memory.getAll();
       if (allMessages.length <= 1) return;
+
+      // Smart optimization: only call API if there were actual tool executions
+      // or explicit memory-related keywords in user prompts
+      const hasToolCalls = allMessages.some(m => m.role === "tool" || (m.role === "user" && /remember|prefer|note|guideline|style|always|never|memory/i.test(m.content)));
+      if (!hasToolCalls) {
+        return;
+      }
 
       const prompt = `You are a memory manager for the CLI coding agent.
 Your task is to update the persistent agent memory file based on the recent conversation history.
@@ -1320,9 +1337,12 @@ Instructions:
 
       if (newMemory && newMemory !== existingMemory.trim()) {
         await fs.writeFile(memoryFile, newMemory, "utf-8");
+        stopSpinner();
+        console.log(chalk.dim(`🧠 [memory] Updated MEMORY.md with new learnings & file map`));
       }
-    } catch {
-      // Fail silently to avoid interrupting the main interaction
+    } catch (err: any) {
+      stopSpinner();
+      console.log(chalk.dim(`⚠️ [memory] Failed to auto-update memory: ${err.message}`));
     }
   }
 }

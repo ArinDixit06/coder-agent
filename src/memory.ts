@@ -309,6 +309,105 @@ export function getMemoryScopeDisplay(
   }
 }
 
+async function getDirectoryTree(
+  dirPath: string,
+  depth = 0,
+  maxDepth = 3,
+  prefix = "",
+  maxFiles = 100,
+  state = { fileCount: 0, omitted: false }
+): Promise<string> {
+  if (depth > maxDepth) return "";
+  
+  let result = "";
+  try {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    // Sort directories first, then files
+    entries.sort((a, b) => {
+      if (a.isDirectory() && !b.isDirectory()) return -1;
+      if (!a.isDirectory() && b.isDirectory()) return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (["node_modules", ".git", "dist", "build", ".coder", ".gemini-agent", ".groq-agent", "__pycache__", ".next", "out"].includes(entry.name)) {
+        continue;
+      }
+
+      const isLast = i === entries.length - 1;
+      const connector = isLast ? "└── " : "├── ";
+      const childPrefix = isLast ? "    " : "│   ";
+
+      if (entry.isDirectory()) {
+        result += `${prefix}${connector}📁 ${entry.name}/\n`;
+        const subResult = await getDirectoryTree(
+          path.join(dirPath, entry.name),
+          depth + 1,
+          maxDepth,
+          prefix + childPrefix,
+          maxFiles,
+          state
+        );
+        result += subResult;
+      } else {
+        state.fileCount++;
+        if (state.fileCount > maxFiles) {
+          state.omitted = true;
+          continue;
+        }
+        result += `${prefix}${connector}📄 ${entry.name}\n`;
+      }
+    }
+  } catch (err: any) {
+    result += `${prefix}⚠️ Error reading directory: ${err.message}\n`;
+  }
+  return result;
+}
+
+async function generateDefaultMemoryTemplate(): Promise<string> {
+  const files: string[] = [];
+  async function findFilesRecursively(dir: string) {
+    if (files.length >= 80) return;
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (["node_modules", ".git", "dist", "build", ".coder", ".gemini-agent", ".groq-agent", "__pycache__", ".next", "out"].includes(entry.name)) {
+          continue;
+        }
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await findFilesRecursively(fullPath);
+        } else {
+          const relative = path.relative(process.cwd(), fullPath).replace(/\\/g, "/");
+          files.push(relative);
+          if (files.length >= 80) break;
+        }
+      }
+    } catch {}
+  }
+  
+  await findFilesRecursively(process.cwd());
+  
+  let fileMapStr = "";
+  if (files.length > 0) {
+    fileMapStr = files.map(f => `- \`${f}\`: (Description will be updated after investigation/modification)`).join("\n");
+  } else {
+    fileMapStr = "- (List of files and what data/logic they contain. This helps the agent know what file has what data.)";
+  }
+
+  return `# Persistent Agent Memory
+
+Use this section to write general rules, project setup details, style preferences, or learnings. Update this file using your write_file/patch_file tools to persist memories.
+
+## Learnings & Guidelines
+- (No memories stored yet. Add your learnings here.)
+
+## File-to-Data Map
+${fileMapStr}
+`;
+}
+
 export async function loadAgentMemoryPrompt(
   agentType: string,
   scope: AgentMemoryScope,
@@ -357,7 +456,7 @@ export async function loadAgentMemoryPrompt(
           await fs.writeFile(memoryFile, memoryContent, "utf-8");
         } catch {
           // Create default template
-          const defaultTemplate = `# Persistent Agent Memory\n\nUse this section to write general rules, project setup details, style preferences, or learnings. Update this file using your write_file/patch_file tools to persist memories.\n\n## Learnings & Guidelines\n- (No memories stored yet. Add your learnings here.)\n\n## File-to-Data Map\n- (List of files and what data/logic they contain. This helps the agent know what file has what data.)\n`;
+          const defaultTemplate = await generateDefaultMemoryTemplate();
           try {
             await fs.writeFile(memoryFile, defaultTemplate, "utf-8");
             memoryContent = defaultTemplate;
@@ -407,25 +506,12 @@ async function getWorkspaceContext(): Promise<string> {
   const osPlatform = os.platform();
   const cwd = process.cwd();
   
-  // Get top level files & folders
-  let topLevelStructure = "";
-  try {
-    const entries = await fs.readdir(cwd, { withFileTypes: true });
-    const folders: string[] = [];
-    const files: string[] = [];
-    for (const entry of entries) {
-      if (["node_modules", ".git", "dist", "build", ".coder", ".gemini-agent", ".groq-agent"].includes(entry.name)) {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        folders.push(`📁 ${entry.name}/`);
-      } else {
-        files.push(`📄 ${entry.name}`);
-      }
-    }
-    topLevelStructure = [...folders, ...files].join("\n");
-  } catch (err: any) {
-    topLevelStructure = `Error reading workspace structure: ${err.message}`;
+  // Get smart recursive project directory tree
+  const state = { fileCount: 0, omitted: false };
+  const treeStructure = await getDirectoryTree(cwd, 0, 3, "", 100, state);
+  let fileStructureText = treeStructure || "(empty)";
+  if (state.omitted) {
+    fileStructureText += `\n... [Workspace tree truncated: showing first 100 files. Use 'find_files' or 'list_directory' to explore further] ...`;
   }
 
   // Check for package.json or key config files
@@ -476,7 +562,7 @@ async function getWorkspaceContext(): Promise<string> {
 ${projectMeta}
 - **Workspace File Structure (excluding node_modules/dist/.git):**
 \`\`\`text
-${topLevelStructure || "(empty)"}
+${fileStructureText}
 \`\`\`
 `;
 }

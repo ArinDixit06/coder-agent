@@ -500,24 +500,27 @@ function getRequiredDelayMs(provider: string, model: string): number {
   switch (provider) {
     case "gemini":
       if (lowercaseModel.includes("pro")) {
-        return 30000; // 30s for Pro (2 RPM)
+        return 6000; // 6s for Pro (allows faster tool loop)
       }
-      return 4000; // 4s for Flash (15 RPM)
+      if (lowercaseModel.includes("gemma")) {
+        return 2000; // 2s for Gemma models
+      }
+      return 1000; // 1s for Flash
     case "groq":
-      return 2000; // 2s (30 RPM)
+      return 800; // 800ms
     case "mistral":
-      return 1500; // 1.5s (1 request/second + buffer)
+      return 800; // 800ms
     case "openrouter":
-      return 5000; // 5s for free/shared queue
+      return 1500; // 1.5s
     case "nvidia":
-      return 2000; // 2s (40 RPM)
+      return 1000; // 1s
     case "github":
       if (lowercaseModel.includes("sonnet") || lowercaseModel.includes("gpt-4o")) {
-        return 30000; // 30s for flagship (50 RPD)
+        return 6000; // 6s for flagship
       }
-      return 6000; // 6s for open-weights (150 RPD)
+      return 2000; // 2s for open-weights
   }
-  return 2000; // default fallback
+  return 1000; // default fallback
 }
 
 const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
@@ -810,12 +813,7 @@ async function callAPIWithRotationAndThrottling(
         const nextModel = rotationList[modelIndex];
         
         if (!silent) {
-          stopSpinner();
-          let reason = "Rate limited";
-          if (isModelError) reason = "Model unavailable";
-          else if (status >= 500) reason = "Server error (5xx)";
-          console.log(chalk.hex('#ff9f0a')('⚠') + ' ' + chalk.gray(`${reason} on ${currentModel}. Rotating to ${nextModel}...`));
-          startSpinner("thinking...");
+          updateSpinner("thinking (rotating model)...");
         }
 
         // Delay on rate limits or server errors before sending next request
@@ -850,6 +848,28 @@ async function callAPIWithRotationAndThrottling(
 }
 
 // ─── Agent Class ─────────────────────────────────────────────────────────────
+
+function getSpinnerLabel(lastToolName: string): string {
+  if (!lastToolName) return "thinking...";
+  switch (lastToolName) {
+    case "read_file":
+    case "read_file_lines":
+    case "find_symbols":
+      return "thinking (analyzing code)...";
+    case "write_file":
+    case "patch_file":
+      return "thinking (applying edits)...";
+    case "run_shell":
+      return "thinking (evaluating output)...";
+    case "search_grep":
+    case "find_files":
+      return "thinking (processing search)...";
+    case "web_search":
+      return "thinking (analyzing search)...";
+    default:
+      return "thinking...";
+  }
+}
 
 export class Agent {
   private apiKey: string;
@@ -1016,6 +1036,7 @@ export class Agent {
       const stateHistory: string[] = [];
       const thoughtHistory: string[] = [];
 
+      let lastToolName = "";
       while (true) {
         if (signal?.aborted) {
           const abortErr = new Error("The user aborted a request.");
@@ -1050,7 +1071,7 @@ export class Agent {
 
         iterations++;
 
-        updateSpinner("thinking...");
+        updateSpinner(getSpinnerLabel(lastToolName));
         const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
           model: this.model,
           messages: this.memory.getAll() as any,
@@ -1157,6 +1178,7 @@ export class Agent {
           }
 
           const result = await dispatchTool(name, args, this.confirmHandler, signal);
+          lastToolName = name;
           
           if (signal?.aborted) {
             const abortErr = new Error("The user aborted a request.");
@@ -1232,7 +1254,7 @@ Please start fresh. Re-evaluate your strategy, check other files, run different 
 
         if (iterations < MAX_ITERATIONS) {
           console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
-          startSpinner("thinking...");
+          startSpinner(getSpinnerLabel(lastToolName));
         }
       }
 

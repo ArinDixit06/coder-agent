@@ -573,9 +573,10 @@ async function callAPIWithRotationAndThrottling(
     modelIndex = 0;
   }
   
-  let attempts = 0;
+  let totalRotations = 0;
+  const maxTotalRotations = rotationList.length * 3; // Try all models in rotation list up to 3 times
   
-  while (attempts < maxRetries) {
+  while (totalRotations < maxTotalRotations) {
     if (signal?.aborted) {
       const abortErr = new Error("The user aborted a request.");
       abortErr.name = "AbortError";
@@ -654,6 +655,7 @@ async function callAPIWithRotationAndThrottling(
             const trimmed = line.trim();
             if (!trimmed) continue;
             if (trimmed === "data: [DONE]") break;
+
             if (trimmed.startsWith("data: ")) {
               try {
                 const parsed = JSON.parse(trimmed.slice(6));
@@ -798,66 +800,48 @@ async function callAPIWithRotationAndThrottling(
       if (signal?.aborted || err?.name === "AbortError") {
         throw err;
       }
-      attempts++;
+      totalRotations++;
       const status = err?.status;
       const isRetryableError = status === 429 || status === 503 || (status >= 500 && status < 600) || !status;
       const isModelError = status === 404 || status === 400;
       
-      if (isRetryableError || isModelError) {
-        if (modelIndex + 1 < rotationList.length) {
-          modelIndex++;
-          const nextModel = rotationList[modelIndex];
-          
-          if (!silent) {
-            stopSpinner();
-            let reason = "Rate limited";
-            if (isModelError) reason = "Model unavailable";
-            else if (status >= 500) reason = "Server error (5xx)";
-            console.log(chalk.hex('#ff9f0a')('⚠') + ' ' + chalk.gray(`${reason} on ${currentModel}. Rotating to ${nextModel}...`));
-            startSpinner("thinking...");
-          }
-
-          // Delay slightly on rate limits or server errors before sending next request
-          if (status === 429 || (status >= 500 && status < 600)) {
-            try {
-              await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(resolve, 2000);
-                if (signal) {
-                  signal.addEventListener("abort", () => {
-                    clearTimeout(timer);
-                    const abortErr = new Error("The user aborted a request.");
-                    abortErr.name = "AbortError";
-                    reject(abortErr);
-                  });
-                }
-              });
-            } catch (err: any) {
-              if (err.name === "AbortError" || signal?.aborted) throw err;
-            }
-          }
-          
-          currentModel = nextModel;
-          attempts = 0; // reset retry counter for the fresh model
-          continue;
-        }
+      if ((isRetryableError || isModelError) && totalRotations < maxTotalRotations) {
+        modelIndex = (modelIndex + 1) % rotationList.length;
+        const nextModel = rotationList[modelIndex];
         
-        // Otherwise do standard delay retry on same model ONLY if it is a transient/retryable error
-        if (isRetryableError && attempts < maxRetries) {
-          const delay = initialDelayMs * Math.pow(2, attempts - 1);
+        if (!silent) {
+          stopSpinner();
+          let reason = "Rate limited";
+          if (isModelError) reason = "Model unavailable";
+          else if (status >= 500) reason = "Server error (5xx)";
+          console.log(chalk.hex('#ff9f0a')('⚠') + ' ' + chalk.gray(`${reason} on ${currentModel}. Rotating to ${nextModel}...`));
+          startSpinner("thinking...");
+        }
+
+        // Delay on rate limits or server errors before sending next request
+        // Increase delay on subsequent cycles to wait out limits (e.g. 2s on first cycle, 4s on second, etc.)
+        const cycle = Math.floor(totalRotations / rotationList.length);
+        const baseDelay = status === 429 ? 3000 : 2000;
+        const delayMs = baseDelay * Math.pow(2, cycle);
+        
+        try {
           await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(resolve, delay);
+            const timer = setTimeout(resolve, delayMs);
             if (signal) {
-              const onAbort = () => {
+              signal.addEventListener("abort", () => {
                 clearTimeout(timer);
                 const abortErr = new Error("The user aborted a request.");
                 abortErr.name = "AbortError";
                 reject(abortErr);
-              };
-              signal.addEventListener("abort", onAbort);
+              });
             }
           });
-          continue;
+        } catch (err: any) {
+          if (err.name === "AbortError" || signal?.aborted) throw err;
         }
+        
+        currentModel = nextModel;
+        continue;
       }
       throw err;
     }

@@ -17,7 +17,6 @@ const VALID_MODELS = [
   "gemini-3.5-flash",
   "gemini-3.1-flash-lite",
   "gemini-2.0-flash",
-  "gemini-2.0-pro-exp",
   "gemma-4-31b-it",
   "gemma-4-26b-a4b-it"
 ];
@@ -100,7 +99,6 @@ function printHelp() {
   console.log(chalk.white("    gemma-4-31b-it                 — Gemma 4 31B instruction-tuned"));
   console.log(chalk.white("    gemma-4-26b-a4b-it             — Gemma 4 26B Mixture-of-Experts"));
   console.log(chalk.white("    gemini-2.0-flash               — (Deprecated) Ultra-fast, lightweight"));
-  console.log(chalk.white("    gemini-2.0-pro-exp             — (Deprecated) Experimental reasoning"));
   console.log("");
   console.log(chalk.gray("  Popular Multi-Provider Models (prefixed with provider/):"));
   console.log(chalk.white("    groq/llama-3.3-70b-specdec     — Groq Llama 3.3 70B (extremely fast)"));

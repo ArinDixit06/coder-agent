@@ -528,8 +528,7 @@ const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
     "gemini-3.1-flash-lite",
     "gemma-4-31b-it",
     "gemma-4-26b-a4b-it",
-    "gemini-2.0-flash",
-    "gemini-2.0-pro-exp"
+    "gemini-2.0-flash"
   ],
   groq: [
     "groq/llama-3.3-70b-specdec",

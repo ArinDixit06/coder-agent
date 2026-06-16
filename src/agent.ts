@@ -991,13 +991,30 @@ export class Agent {
   private model: string;
   private memoryScope: AgentMemoryScope;
   private confirmHandler?: (question: string) => Promise<boolean>;
+  private mode: "ask" | "agent" = "agent";
 
   constructor(
     apiKey: string,
     model: string = "gemini-2.5-flash",
     memoryScope: AgentMemoryScope = "project",
-    confirmHandler?: (question: string) => Promise<boolean>
+    confirmHandler?: (question: string) => Promise<boolean>,
+    mode: "ask" | "agent" = "agent"
   ) {
+    this.apiKey = apiKey;
+    this.memory = new Memory();
+    this.model = model;
+    this.memoryScope = memoryScope;
+    this.confirmHandler = confirmHandler;
+    this.mode = mode;
+  }
+
+  getMode() {
+    return this.mode;
+  }
+
+  setMode(mode: "ask" | "agent") {
+    this.mode = mode;
+  }
     this.apiKey = apiKey;
     this.memory = new Memory();
     this.model = model;
@@ -1046,8 +1063,9 @@ export class Agent {
       }
 
       let plan = "";
-      try {
-        // Heuristic: Skip plan generation/updating for short messages or conversational text
+      if (this.mode === "agent") {
+        try {
+          // Heuristic: Skip plan generation/updating for short messages or conversational text
         const isSimpleQuery = userMessage.length < 50 || 
           /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
         
@@ -1117,31 +1135,31 @@ Implementation plan (todo checklist):`;
           plan = plan.slice(0, -3).trim();
         }
 
-        await fs.writeFile(todoPath, plan, "utf-8");
-        stopSpinner();
+          await fs.writeFile(todoPath, plan, "utf-8");
+          stopSpinner();
 
-        console.log(chalk.bold.cyan("\n📋 Proposed Task Plan (TODO.md):\n"));
-        console.log(chalk.gray(plan));
-        console.log(chalk.dim("\n" + "─".repeat(48) + "\n"));
+          console.log(chalk.bold.cyan("\n📋 Proposed Task Plan (TODO.md):\n"));
+          console.log(chalk.gray(plan));
+          console.log(chalk.dim("\n" + "─".repeat(48) + "\n"));
 
-        // Re-initialize memory context so TODO.md is immediately in the workspace tree
-        await this.memory.init(this.memoryScope, "coder", true);
-      } catch (err: any) {
-        stopSpinner();
-        console.log(chalk.red(`\n⚠️ Failed to generate task plan (TODO.md): ${err.message}`));
+          // Re-initialize memory context so TODO.md is immediately in the workspace tree
+          await this.memory.init(this.memoryScope, "coder", true);
+        } catch (err: any) {
+          stopSpinner();
+          console.log(chalk.red(`\n⚠️ Failed to generate task plan (TODO.md): ${err.message}`));
+        }
       }
 
       // ── Phase 1: Input & Enriched Context Pre-Parsing ──────────────────────
       startSpinner("thinking...");
 
-      const diagnostics = extractDiagnostics(userMessage);
       let enrichedPrompt = userMessage;
-
-      if (plan) {
-        enrichedPrompt += "\n\n=== Initial Task Plan (TODO.md) ===\n" + plan + "\n====================================";
-      }
-
-      if (diagnostics.length > 0) {
+      if (this.mode === "agent") {
+        const diagnostics = extractDiagnostics(userMessage);
+        if (plan) {
+          enrichedPrompt += "\n\n=== Initial Task Plan (TODO.md) ===\n" + plan + "\n====================================";
+        }
+        if (diagnostics.length > 0) {
         updateSpinner("resolving files & context...");
         const contexts: string[] = [];
 
@@ -1276,14 +1294,17 @@ Implementation plan (todo checklist):`;
         iterations++;
 
         updateSpinner(getSpinnerLabel(lastToolName));
-        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
+        const apiParams: any = {
           model: this.model,
           messages: this.memory.getAll() as any,
-          tools: TOOL_DEFINITIONS as any,
-          tool_choice: "auto",
           temperature: 0.2,
           stream: true,
-        }, 3, 1500, signal);
+        };
+        if (this.mode === "agent") {
+          apiParams.tools = TOOL_DEFINITIONS as any;
+          apiParams.tool_choice = "auto";
+        }
+        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, apiParams, 3, 1500, signal);
         stopSpinner();
 
         if (signal?.aborted) {

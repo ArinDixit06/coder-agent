@@ -27,7 +27,7 @@ function isValidModel(modelName: string): boolean {
   return prefixes.some(prefix => modelName.toLowerCase().startsWith(prefix));
 }
 
-function printBanner(modelName: string) {
+function printBanner(modelName: string, modeName = "agent") {
   console.clear();
   console.log('');
 
@@ -61,6 +61,7 @@ function printBanner(modelName: string) {
   console.log(chalk.dim('  ─────────────────────────────────────'));
   console.log('');
   console.log('  ' + chalk.dim('model   ') + chalk.gray(modelName));
+  console.log('  ' + chalk.dim('mode    ') + chalk.gray(modeName));
   console.log('  ' + chalk.dim('context ') + chalk.gray('1m+ tokens'));
   console.log(
     '  ' + chalk.dim('tools   ') +
@@ -302,7 +303,7 @@ async function main() {
     }
   };
 
-  const agent = new Agent(apiKey, modelToUse, tempMemoryScope, confirmHandler);
+  const agent = new Agent(apiKey, modelToUse, tempMemoryScope, confirmHandler, tempModeArg || "agent");
 
   // Single-Shot Mode
   if (queryArgs.length > 0) {
@@ -335,7 +336,7 @@ async function main() {
   // Save/update last used info immediately
   await saveLastUsedInfo(CURRENT_VERSION, Date.now());
 
-  printBanner(modelToUse);
+  printBanner(modelToUse, tempModeArg || "agent");
 
   if (!agent.getApiKey()) {
     console.log(chalk.hex('#ff9f0a')('  🔑 Gemini API Key is missing!'));
@@ -370,6 +371,7 @@ async function main() {
         console.log(`  ${chalk.hex('#0a84ff')('/model')} ${chalk.gray('[name]')} ${chalk.dim('— View active model or switch to [name]')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/key')}   ${chalk.gray('[provider] [api_key]')} ${chalk.dim('— Set/save API keys globally')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/clear')}        ${chalk.dim('— Wipe conversation memory')}`);
+        console.log(`  ${chalk.hex('#0a84ff')('/mode')}         ${chalk.dim('— View or switch mode (ask/agent)')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/status')}       ${chalk.dim('— Show active model and memory usage')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/help')}         ${chalk.dim('— Show help screen')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/exit')}         ${chalk.dim('— Exit Coder')}`);
@@ -405,6 +407,25 @@ async function main() {
 
     if (trimmed === "/status") {
       console.log(chalk.dim(`session · ${agent.memoryStatus()}`));
+      if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
+      return;
+    }
+
+    if (trimmed.startsWith("/mode")) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length === 1) {
+        console.log(chalk.dim(`mode    `) + chalk.gray(agent.getMode()));
+        console.log(chalk.gray(`options `) + chalk.gray("ask · agent"));
+      } else {
+        const newMode = parts[1].toLowerCase();
+        if (newMode === "ask" || newMode === "agent") {
+          agent.setMode(newMode as any);
+          console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`Switched mode to: ${newMode}`));
+        } else {
+          console.log(chalk.hex('#ff453a')('✕ error'));
+          console.log(chalk.dim("  Mode must be 'ask' or 'agent'"));
+        }
+      }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
       return;
     }
@@ -475,6 +496,7 @@ async function main() {
       console.log(chalk.white.bold("\n  Interactive Commands:"));
       console.log(chalk.gray(`    /model [name] — View active model or switch to [name]
     /key [api_key]— Set/save your Gemini API Key globally (hides the key from the LLM)
+    /mode [ask|agent] — Switch execution mode
     /clear        — Wipe conversation memory
     /status       — Show active model and memory usage
     /exit         — Exit Coder`));

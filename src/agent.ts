@@ -1207,286 +1207,323 @@ Implementation plan (todo checklist):`;
           }
         } catch {}
 
-        // Inject targeted focus instruction based on TODO.md state
-        try {
-          const todoPath = path.join(process.cwd(), "TODO.md");
-          const todoContent = await fs.readFile(todoPath, "utf-8");
-          const lines = todoContent.split(/\r?\n/);
-          let nextStep = "";
-          for (const line of lines) {
-            if (line.trim().startsWith("- [ ]")) {
-              nextStep = line.replace("- [ ]", "").trim();
-              break;
-            }
-          }
-          if (nextStep) {
-            enrichedPrompt += `\n\n🎯 CURRENT TASK TARGET: "${nextStep}"\nYou must focus EXCLUSIVELY on completing this single target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`;
-          }
-        } catch {}
       }
 
       this.memory.add({ role: "user", content: enrichedPrompt });
 
-      let iterations = 0;
-      const MAX_ITERATIONS = 12;
-      let waitCount = 0;
-      let emptyResponseRetries = 0;
-      let loopInterventions = 0;
-      const MAX_WAITS = 3;
-      const modifiedFiles = new Set<string>();
-      let cleanContent = "";
-      const stateHistory: string[] = [];
-      const thoughtHistory: string[] = [];
+      let outerLoopCount = 0;
+      let lastCompletedStep = "";
 
-      let lastToolName = "";
       while (true) {
-        if (signal?.aborted) {
-          const abortErr = new Error("The user aborted a request.");
-          abortErr.name = "AbortError";
-          throw abortErr;
-        }
+        outerLoopCount++;
+        let nextStep = "";
 
-        if (iterations >= MAX_ITERATIONS) {
-          if (waitCount < MAX_WAITS) {
-            waitCount++;
-            iterations = 0;
-            console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
-            startSpinner("thinking...");
-            // Silent wait for 30-40 seconds
-            const delayMs = 30000 + Math.random() * 10000;
-            const checkInterval = 100;
-            let elapsed = 0;
-            while (elapsed < delayMs) {
-              if (signal?.aborted) {
-                const abortErr = new Error("The user aborted a request.");
-                abortErr.name = "AbortError";
-                throw abortErr;
-              }
-              await new Promise(resolve => setTimeout(resolve, checkInterval));
-              elapsed += checkInterval;
-            }
-            continue;
-          } else {
-            break;
-          }
-        }
-
-        iterations++;
-
-        updateSpinner(getSpinnerLabel(lastToolName));
-        const apiParams: any = {
-          model: this.model,
-          messages: this.memory.getAll() as any,
-          temperature: 0.2,
-          stream: true,
-        };
         if (this.mode === "agent") {
-          apiParams.tools = TOOL_DEFINITIONS as any;
-          apiParams.tool_choice = "auto";
-        }
-        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, apiParams, 3, 1500, signal);
-        stopSpinner();
-
-        if (signal?.aborted) {
-          const abortErr = new Error("The user aborted a request.");
-          abortErr.name = "AbortError";
-          throw abortErr;
-        }
-
-        this.model = responseObj.modelUsed; // Persist successful model rotation
-        const response = responseObj.data;
-
-        const choice = response.choices[0];
-        const msg = choice.message;
-
-        // Extract text-based tool calls if native tool_calls is empty
-        let toolCalls = msg.tool_calls || [];
-        const extracted = extractTextToolCalls(msg.content ?? "");
-        
-        if (toolCalls.length === 0 && extracted.length > 0) {
-          toolCalls = extracted.map(e => ({
-            id: e.id,
-            type: "function",
-            function: {
-              name: e.name,
-              arguments: JSON.stringify(e.args)
+          try {
+            const todoPath = path.join(process.cwd(), "TODO.md");
+            const todoContent = await fs.readFile(todoPath, "utf-8");
+            const lines = todoContent.split(/\r?\n/);
+            for (const line of lines) {
+              if (line.trim().startsWith("- [ ]")) {
+                nextStep = line.replace("- [ ]", "").trim();
+                break;
+              }
             }
-          }));
+          } catch {}
         }
 
-        // Save assistant message to memory
-        const assistantMsg: Message = {
-          ...msg,
-          role: "assistant",
-          content: msg.content ?? "",
-          tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
-        };
-        this.memory.add(assistantMsg);
+        if (this.mode === "agent") {
+          if (nextStep) {
+            if (nextStep === lastCompletedStep) {
+              console.log(chalk.hex('#ff9f0a')(`\n⚠ Step "${nextStep}" was not checked off. Stopping sequential execution to ask for guidance.\n`));
+              break;
+            }
 
-        // Clean up text tool calls from the conversational output content
-        cleanContent = msg.content ?? "";
-        for (const call of extracted) {
-          cleanContent = cleanContent.replace(call.rawText, "");
-        }
-        cleanContent = cleanContent.trim();
-
-        // ── No tool calls → final answer ─────────────────────────────────────
-        if (toolCalls.length === 0) {
-          if (cleanContent === "") {
-            if (emptyResponseRetries < 3) {
-              emptyResponseRetries++;
-              console.log(chalk.hex('#ff9f0a')(`\n⚠ Warning: Received empty response from API. Retrying (attempt ${emptyResponseRetries}/3)...`));
-              this.memory.getAll().pop(); // remove empty assistant message
-              continue;
+            if (lastCompletedStep) {
+              console.log(chalk.bold.cyan(`\n🎯 Completed: "${lastCompletedStep}" -> Moving to next step: "${nextStep}"\n`));
+              this.memory.add({
+                role: "user",
+                content: `🎯 CURRENT TASK TARGET: "${nextStep}"\nYou have completed the previous step. Now focus EXCLUSIVELY on completing this next target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`
+              });
             } else {
-              console.log(chalk.hex('#ff453a')('\n✕ error: Received consecutive empty responses from Gemini API. Exiting.'));
+              this.memory.add({
+                role: "user",
+                content: `🎯 CURRENT TASK TARGET: "${nextStep}"\nYou must focus EXCLUSIVELY on completing this single target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`
+              });
+            }
+            lastCompletedStep = nextStep;
+          } else {
+            if (outerLoopCount > 1) {
+              if (lastCompletedStep) {
+                console.log(chalk.bold.green(`\n✓ All tasks in TODO.md have been completed!\n`));
+              }
               break;
             }
           }
-          break;
-        }
-
-        // Reset empty response retries on a successful non-empty turn
-        emptyResponseRetries = 0;
-
-        // ── Phase 2: Tool Execution ───────────────────────────────────────────
-        const statusLines: string[] = [];
-
-        for (const toolCall of toolCalls) {
-          if (signal?.aborted) {
-            const abortErr = new Error("The user aborted a request.");
-            abortErr.name = "AbortError";
-            throw abortErr;
-          }
-          const name = toolCall.function.name;
-          let args: Record<string, any> = {};
-          try {
-            args = JSON.parse(toolCall.function.arguments);
-            if (args && typeof args === "object") {
-              if (args.filepath && !args.file_path) args.file_path = args.filepath;
-              if (args.path && !args.file_path) args.file_path = args.path;
-              if (args.dirpath && !args.dir_path) args.dir_path = args.dirpath;
-            }
-          } catch {}
-
-          // Render tool execution card
-          const badge = getToolBadge(name);
-          const target = getToolTargetDescription(name, args);
-          const details = getToolDetailsDescription(name, args);
-          console.log(`  ${badge}  ${chalk.gray(target)}`);
-          console.log(chalk.dim(`  ${details}`));
-
-          // Track created or modified files
-          if (name === "write_file" || name === "patch_file") {
-            if (args.file_path) {
-              modifiedFiles.add(path.normalize(args.file_path));
-            }
-          }
-
-          updateSpinner(`thinking (running tool ${name})...`);
-          const result = await dispatchTool(name, args, this.confirmHandler, signal);
-          lastToolName = name;
-          
-          if (signal?.aborted) {
-            const abortErr = new Error("The user aborted a request.");
-            abortErr.name = "AbortError";
-            throw abortErr;
-          }
-
-          // Generate outcome result status line
-          const isError = result.startsWith("ERROR:") || (name === "run_shell" && /EXIT (?!0)\d+/.test(result));
-          if (isError) {
-            let errMsg = result.startsWith("ERROR:") ? result.slice(6).trim() : result;
-            if (name === "run_shell") {
-              const match = result.match(/EXIT (\d+)/);
-              errMsg = `command failed with exit code ${match ? match[1] : "?"}`;
-            }
-            statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(errMsg)}`);
-          } else {
-            statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
-          }
-
-          if (result.length > 60000) {
-            statusLines.push(`${chalk.hex('#ff9f0a')('⚠')} ${chalk.gray("output truncated to save token context")}`);
-          }
-
-          // Truncate result if it is extremely large to prevent context/token overflow
-          const MAX_TOOL_OUTPUT = 60000;
-          let toolResult = result;
-          if (toolResult.length > MAX_TOOL_OUTPUT) {
-            toolResult = toolResult.slice(0, MAX_TOOL_OUTPUT) + `\n\n... [Tool output truncated: total length was ${toolResult.length} characters] ...`;
-          }
-
-          this.memory.add({
-            role: "tool",
-            content: toolResult,
-            tool_call_id: toolCall.id,
-            name,
-          });
-        }
-
-        // Stream results status lines
-        console.log("");
-        for (const line of statusLines) {
-          console.log(line);
-        }
-
-        // Loop detection & intervention
-        const currentKey = getLoopCheckKey(toolCalls);
-        const tempHistory = [...stateHistory, currentKey];
-        const currentThought = msg.content || "";
-        const tempThoughtHistory = [...thoughtHistory, currentThought];
-
-        let loopTriggered = false;
-        if (hasRepeatingCycle(tempHistory) || hasRepeatingThoughtCycle(tempThoughtHistory)) {
-          loopTriggered = true;
-        }
-
-        if (loopTriggered) {
-          loopInterventions++;
-          if (loopInterventions >= 2) {
-            console.log(chalk.hex('#ff453a')('\n✕ Loop intervention failed: Coder is stuck in an execution loop. Exiting to prompt.'));
+        } else {
+          if (outerLoopCount > 1) {
             break;
           }
-          const historySummary = generateLoopSummary(this.memory.getAll());
-          const originalGoal = this.memory.getAll().find(m => m.role === "user")?.content || userMessage;
-          const warningMessage = `⚠️ [LOOP DETECTED & CONTEXT RESET] You got stuck in a repeating thinking/execution loop. To break the loop, all intermediate repetitive chat context has been discarded.
+        }
+
+        let iterations = 0;
+        const MAX_ITERATIONS = 12;
+        let waitCount = 0;
+        let emptyResponseRetries = 0;
+        let loopInterventions = 0;
+        const MAX_WAITS = 3;
+        const modifiedFiles = new Set<string>();
+        let cleanContent = "";
+        const stateHistory: string[] = [];
+        const thoughtHistory: string[] = [];
+
+        let lastToolName = "";
+        while (true) {
+          if (signal?.aborted) {
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+
+          if (iterations >= MAX_ITERATIONS) {
+            if (waitCount < MAX_WAITS) {
+              waitCount++;
+              iterations = 0;
+              console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
+              startSpinner("thinking...");
+              // Silent wait for 30-40 seconds
+              const delayMs = 30000 + Math.random() * 10000;
+              const checkInterval = 100;
+              let elapsed = 0;
+              while (elapsed < delayMs) {
+                if (signal?.aborted) {
+                  const abortErr = new Error("The user aborted a request.");
+                  abortErr.name = "AbortError";
+                  throw abortErr;
+                }
+                await new Promise(resolve => setTimeout(resolve, checkInterval));
+                elapsed += checkInterval;
+              }
+              continue;
+            } else {
+              break;
+            }
+          }
+
+          iterations++;
+
+          updateSpinner(getSpinnerLabel(lastToolName));
+          const apiParams: any = {
+            model: this.model,
+            messages: this.memory.getAll() as any,
+            temperature: 0.2,
+            stream: true,
+          };
+          if (this.mode === "agent") {
+            apiParams.tools = TOOL_DEFINITIONS as any;
+            apiParams.tool_choice = "auto";
+          }
+          const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, apiParams, 3, 1500, signal);
+          stopSpinner();
+
+          if (signal?.aborted) {
+            const abortErr = new Error("The user aborted a request.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+
+          this.model = responseObj.modelUsed; // Persist successful model rotation
+          const response = responseObj.data;
+
+          const choice = response.choices[0];
+          const msg = choice.message;
+
+          // Extract text-based tool calls if native tool_calls is empty
+          let toolCalls = msg.tool_calls || [];
+          const extracted = extractTextToolCalls(msg.content ?? "");
+
+          if (toolCalls.length === 0 && extracted.length > 0) {
+            toolCalls = extracted.map(e => ({
+              id: e.id,
+              type: "function",
+              function: {
+                name: e.name,
+                arguments: JSON.stringify(e.args)
+              }
+            }));
+          }
+
+          // Save assistant message to memory
+          const assistantMsg: Message = {
+            ...msg,
+            role: "assistant",
+            content: msg.content ?? "",
+            tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+          };
+          this.memory.add(assistantMsg);
+
+          // Clean up text tool calls from the conversational output content
+          cleanContent = msg.content ?? "";
+          for (const call of extracted) {
+            cleanContent = cleanContent.replace(call.rawText, "");
+          }
+          cleanContent = cleanContent.trim();
+
+          // ── No tool calls → final answer ─────────────────────────────────────
+          if (toolCalls.length === 0) {
+            if (cleanContent === "") {
+              if (emptyResponseRetries < 3) {
+                emptyResponseRetries++;
+                console.log(chalk.hex('#ff9f0a')(`\n⚠ Warning: Received empty response from API. Retrying (attempt ${emptyResponseRetries}/3)...`));
+                this.memory.getAll().pop(); // remove empty assistant message
+                continue;
+              } else {
+                console.log(chalk.hex('#ff453a')('\n✕ error: Received consecutive empty responses from Gemini API. Exiting.'));
+                break;
+              }
+            }
+            break;
+          }
+
+          // Reset empty response retries on a successful non-empty turn
+          emptyResponseRetries = 0;
+
+          // ── Phase 2: Tool Execution ───────────────────────────────────────────
+          const statusLines: string[] = [];
+
+          for (const toolCall of toolCalls) {
+            if (signal?.aborted) {
+              const abortErr = new Error("The user aborted a request.");
+              abortErr.name = "AbortError";
+              throw abortErr;
+            }
+            const name = toolCall.function.name;
+            let args: Record<string, any> = {};
+            try {
+              args = JSON.parse(toolCall.function.arguments);
+              if (args && typeof args === "object") {
+                if (args.filepath && !args.file_path) args.file_path = args.filepath;
+                if (args.path && !args.file_path) args.file_path = args.path;
+                if (args.dirpath && !args.dir_path) args.dir_path = args.dirpath;
+              }
+            } catch {}
+
+            // Render tool execution card
+            const badge = getToolBadge(name);
+            const target = getToolTargetDescription(name, args);
+            const details = getToolDetailsDescription(name, args);
+            console.log(`  ${badge}  ${chalk.gray(target)}`);
+            console.log(chalk.dim(`  ${details}`));
+
+            // Track created or modified files
+            if (name === "write_file" || name === "patch_file") {
+              if (args.file_path) {
+                modifiedFiles.add(path.normalize(args.file_path));
+              }
+            }
+
+            updateSpinner(`thinking (running tool ${name})...`);
+            const result = await dispatchTool(name, args, this.confirmHandler, signal);
+            lastToolName = name;
+
+            if (signal?.aborted) {
+              const abortErr = new Error("The user aborted a request.");
+              abortErr.name = "AbortError";
+              throw abortErr;
+            }
+
+            // Generate outcome result status line
+            const isError = result.startsWith("ERROR:") || (name === "run_shell" && /EXIT (?!0)\d+/.test(result));
+            if (isError) {
+              let errMsg = result.startsWith("ERROR:") ? result.slice(6).trim() : result;
+              if (name === "run_shell") {
+                const match = result.match(/EXIT (\d+)/);
+                errMsg = `command failed with exit code ${match ? match[1] : "?"}`;
+              }
+              statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(errMsg)}`);
+            } else {
+              statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
+            }
+
+            if (result.length > 60000) {
+              statusLines.push(`${chalk.hex('#ff9f0a')('⚠')} ${chalk.gray("output truncated to save token context")}`);
+            }
+
+            // Truncate result if it is extremely large to prevent context/token overflow
+            const MAX_TOOL_OUTPUT = 60000;
+            let toolResult = result;
+            if (toolResult.length > MAX_TOOL_OUTPUT) {
+              toolResult = toolResult.slice(0, MAX_TOOL_OUTPUT) + `\n\n... [Tool output truncated: total length was ${toolResult.length} characters] ...`;
+            }
+
+            this.memory.add({
+              role: "tool",
+              content: toolResult,
+              tool_call_id: toolCall.id,
+              name,
+            });
+          }
+
+          // Stream results status lines
+          console.log("");
+          for (const line of statusLines) {
+            console.log(line);
+          }
+
+          // Loop detection & intervention
+          const currentKey = getLoopCheckKey(toolCalls);
+          const tempHistory = [...stateHistory, currentKey];
+          const currentThought = msg.content || "";
+          const tempThoughtHistory = [...thoughtHistory, currentThought];
+
+          let loopTriggered = false;
+          if (hasRepeatingCycle(tempHistory) || hasRepeatingThoughtCycle(tempThoughtHistory)) {
+            loopTriggered = true;
+          }
+
+          if (loopTriggered) {
+            loopInterventions++;
+            if (loopInterventions >= 2) {
+              console.log(chalk.hex('#ff453a')('\n✕ Loop intervention failed: Coder is stuck in an execution loop. Exiting to prompt.'));
+              break;
+            }
+            const historySummary = generateLoopSummary(this.memory.getAll());
+            const originalGoal = this.memory.getAll().find(m => m.role === "user")?.content || userMessage;
+            const warningMessage = `⚠️ [LOOP DETECTED & CONTEXT RESET] You got stuck in a repeating thinking/execution loop. To break the loop, all intermediate repetitive chat context has been discarded.
 
 Here is your original goal:
 "${originalGoal}"
 
 ${historySummary}
 Please start fresh with the knowledge of what was already attempted above. Re-evaluate your strategy, check other files, run different commands, or ask the user for clarification directly. Do NOT repeat the same failed tool calls or reads.`;
-          
-          console.log(chalk.hex('#ff9f0a')('\n⚠ Loop detected! Compressing memory and resetting context window...'));
-          (this.memory as any).resetToInitialPrompt(warningMessage);
-          stateHistory.length = 0; // Reset history to allow a fresh start
-          thoughtHistory.length = 0;
-        } else {
-          stateHistory.push(currentKey);
-          if (currentThought.trim().length > 10) {
-            thoughtHistory.push(currentThought);
+
+            console.log(chalk.hex('#ff9f0a')('\n⚠ Loop detected! Compressing memory and resetting context window...'));
+            (this.memory as any).resetToInitialPrompt(warningMessage);
+            stateHistory.length = 0; // Reset history to allow a fresh start
+            thoughtHistory.length = 0;
+          } else {
+            stateHistory.push(currentKey);
+            if (currentThought.trim().length > 10) {
+              thoughtHistory.push(currentThought);
+            }
+            if (loopInterventions > 0) loopInterventions = 0;
           }
-          if (loopInterventions > 0) loopInterventions = 0;
+
+          if (iterations < MAX_ITERATIONS) {
+            console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
+            startSpinner(getSpinnerLabel(lastToolName));
+          }
         }
 
-        if (iterations < MAX_ITERATIONS) {
-          console.log(chalk.dim('\n' + '─'.repeat(48) + '\n'));
-          startSpinner(getSpinnerLabel(lastToolName));
+        // Output modified files metadata line if applicable
+        if (modifiedFiles.size > 0) {
+          console.log(chalk.dim('─') + ' ' + chalk.dim(`${modifiedFiles.size} file(s) modified`));
         }
-      }
 
-      // Output modified files metadata line if applicable
-      if (modifiedFiles.size > 0) {
-        console.log(chalk.dim('─') + ' ' + chalk.dim(`${modifiedFiles.size} file(s) modified`));
-      }
-
-      // ── Phase 3: Final Agent Response ───────────────────────────────────────
-      // Content has already been streamed in real-time.
-
-      if (iterations >= MAX_ITERATIONS) {
-        console.log(chalk.hex('#ff453a')('✕ error'));
-        console.log(chalk.dim('  Max tool iterations reached.'));
+        if (iterations >= MAX_ITERATIONS) {
+          console.log(chalk.hex('#ff453a')('✕ error'));
+          console.log(chalk.dim('  Max tool iterations reached.'));
+        }
       }
 
       // Auto-update persistent memory (awaited to guarantee write completion before exiting)

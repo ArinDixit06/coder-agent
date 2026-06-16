@@ -316,7 +316,7 @@ function hasRepeatingCycle(history: string[]): boolean {
   const n = history.length;
   for (let len = 1; len <= 4; len++) {
     if (n >= len * 2) {
-      const minRepeats = len === 1 ? 2 : (len === 2 ? 3 : 2);
+      const minRepeats = 2; // Flag loop if any sequence of length 1-4 repeats twice consecutively
       if (n >= len * minRepeats) {
         let isLoop = true;
         const lastBlock = history.slice(n - len);
@@ -395,6 +395,69 @@ function hasRepeatingThoughtCycle(thoughts: string[]): boolean {
     }
   }
   return false;
+}
+
+function generateLoopSummary(messages: Message[]): string {
+  const readFiles = new Set<string>();
+  const modifiedFiles = new Set<string>();
+  const commandsRun: { cmd: string; ok: boolean; error?: string }[] = [];
+  let lastError = "";
+
+  for (const msg of messages) {
+    if (msg.role === "assistant" && msg.tool_calls) {
+      for (const tc of msg.tool_calls) {
+        const name = tc.function?.name;
+        let args: any = {};
+        try {
+          args = JSON.parse(tc.function.arguments);
+        } catch {}
+
+        if (name === "read_file" || name === "read_file_lines" || name === "find_symbols") {
+          if (args.file_path) readFiles.add(args.file_path);
+        } else if (name === "write_file" || name === "patch_file") {
+          if (args.file_path) modifiedFiles.add(args.file_path);
+        } else if (name === "run_shell") {
+          if (args.command) {
+            commandsRun.push({ cmd: args.command, ok: true });
+          }
+        }
+      }
+    } else if (msg.role === "tool") {
+      const content = msg.content || "";
+      if (content.startsWith("ERROR:")) {
+        lastError = content;
+      }
+      
+      // Update the status of the last run command if applicable
+      if (msg.name === "run_shell" && commandsRun.length > 0) {
+        const lastCmd = commandsRun[commandsRun.length - 1];
+        if (content.startsWith("EXIT") || content.startsWith("ERROR:")) {
+          lastCmd.ok = false;
+          lastCmd.error = content.split("\n")[0];
+        }
+      }
+    }
+  }
+
+  let summary = "### Summary of Attempts Prior to Context Reset:\n";
+  if (readFiles.size > 0) {
+    summary += `* **Files Investigated**:\n` + Array.from(readFiles).map(f => `  - \`${f}\``).join("\n") + "\n";
+  }
+  if (modifiedFiles.size > 0) {
+    summary += `* **Files Modified**:\n` + Array.from(modifiedFiles).map(f => `  - \`${f}\``).join("\n") + "\n";
+  }
+  if (commandsRun.length > 0) {
+    summary += `* **Shell Commands Attempted**:\n` + commandsRun.map(c => `  - \`${c.cmd}\` (${c.ok ? "succeeded" : `FAILED: ${c.error || "error"}`})`).join("\n") + "\n";
+  }
+  if (lastError) {
+    summary += `* **Last Tool Error Encountered**: \`${lastError.split("\n")[0]}\`\n`;
+  }
+
+  if (readFiles.size === 0 && modifiedFiles.size === 0 && commandsRun.length === 0) {
+    return "";
+  }
+
+  return summary;
 }
 
 // ─── Extract Text Tool Calls ──────────────────────────────────────────────────
@@ -1232,13 +1295,15 @@ export class Agent {
             console.log(chalk.hex('#ff453a')('\n✕ Loop intervention failed: Coder is stuck in an execution loop. Exiting to prompt.'));
             break;
           }
+          const historySummary = generateLoopSummary(this.memory.getAll());
           const originalGoal = this.memory.getAll().find(m => m.role === "user")?.content || userMessage;
           const warningMessage = `⚠️ [LOOP DETECTED & CONTEXT RESET] You got stuck in a repeating thinking/execution loop. To break the loop, all intermediate repetitive chat context has been discarded.
 
 Here is your original goal:
 "${originalGoal}"
 
-Please start fresh. Re-evaluate your strategy, check other files, run different commands, or ask the user for clarification directly. Do NOT repeat the same failed tool calls.`;
+${historySummary}
+Please start fresh with the knowledge of what was already attempted above. Re-evaluate your strategy, check other files, run different commands, or ask the user for clarification directly. Do NOT repeat the same failed tool calls or reads.`;
           
           console.log(chalk.hex('#ff9f0a')('\n⚠ Loop detected! Compressing memory and resetting context window...'));
           (this.memory as any).resetToInitialPrompt(warningMessage);

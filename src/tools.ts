@@ -214,6 +214,45 @@ export const TOOL_DEFINITIONS = [
 
 // ─── Tool Implementations ────────────────────────────────────────────────────
 
+async function getRelativeImportHints(filePath: string, content: string): Promise<string> {
+  const dir = path.dirname(filePath);
+  const imports = new Set<string>();
+  
+  // Regexes for relative paths starting with . or ..
+  const jsTsRegex = /(?:import|from|require)\s*\(\s*['"](\.\.?[/\\].*?)['"]\s*\)/g;
+  const jsTsStaticRegex = /(?:import|export)\s+[\s\S]*?\s+from\s+['"](\.\.?[/\\].*?)['"]/g;
+  
+  let match;
+  while ((match = jsTsRegex.exec(content)) !== null) {
+    imports.add(match[1]);
+  }
+  jsTsStaticRegex.lastIndex = 0;
+  while ((match = jsTsStaticRegex.exec(content)) !== null) {
+    imports.add(match[1]);
+  }
+
+  const resolvedPaths: string[] = [];
+  // Try to resolve these import paths to actual workspace files
+  for (const imp of imports) {
+    const exts = ["", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js"];
+    for (const ext of exts) {
+      const targetPath = path.join(dir, imp + ext);
+      if (!isPathSafe(targetPath)) continue;
+      try {
+        const stats = await fs.stat(targetPath);
+        if (stats.isFile()) {
+          const relPath = path.relative(process.cwd(), targetPath).replace(/\\/g, "/");
+          resolvedPaths.push(relPath);
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  if (resolvedPaths.length === 0) return "";
+  return `\n[Context Hint: This file references relative files: ${resolvedPaths.map(p => `\`${p}\``).join(", ")}. You can read them if you need more context.]\n`;
+}
+
 export async function read_file({ file_path }: { file_path: string }): Promise<string> {
   try {
     if (!isPathSafe(file_path)) {
@@ -221,7 +260,11 @@ export async function read_file({ file_path }: { file_path: string }): Promise<s
     }
     const targetPath = normalizeFilePath(file_path);
     const content = await fs.readFile(targetPath, "utf-8");
-    return content;
+    
+    // Generate relative import hints
+    const hints = await getRelativeImportHints(targetPath, content);
+    
+    return hints + content;
   } catch (e: any) {
     return `ERROR: ${e.message}`;
   }
@@ -319,7 +362,30 @@ export async function run_shell(
     if (e.name === "AbortError" || signal?.aborted) {
       throw e;
     }
-    return `EXIT ${e.code ?? "?"}: ${e.stderr || e.message}`;
+    const output = [e.stdout?.trim(), e.stderr?.trim()].filter(Boolean).join("\n--- stderr ---\n") || e.message;
+    
+    // Scan output for common error patterns (e.g. file path + line number + message)
+    const errorHighlights: string[] = [];
+    const tsMatch = output.match(/([a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+)\((\d+),(\d+)\):/g);
+    const pyMatch = output.match(/File "([a-zA-Z0-9_./-]+)", line (\d+)/g);
+    const jsMatch = output.match(/at\s+.*?\s+\(?([a-zA-Z0-9_./-]+):(\d+):(\d+)\)?/g);
+
+    if (tsMatch) {
+      errorHighlights.push(...tsMatch.slice(0, 5).map((m: string) => `* TypeScript Error found at: ${m}`));
+    }
+    if (pyMatch) {
+      errorHighlights.push(...pyMatch.slice(0, 5).map((m: string) => `* Python Traceback Line found at: ${m}`));
+    }
+    if (jsMatch) {
+      errorHighlights.push(...jsMatch.slice(0, 5).map((m: string) => `* Stack Trace Line found at: ${m}`));
+    }
+
+    let highlightPrefix = "";
+    if (errorHighlights.length > 0) {
+      highlightPrefix = `\n[Diagnostic Summary: The run failed. Coder detected error locations in the logs:\n${errorHighlights.join("\n")}\nPrioritize inspecting and fixing these lines.]\n\n`;
+    }
+
+    return highlightPrefix + `EXIT ${e.code ?? "?"}: ${output}`;
   }
 }
 
@@ -405,7 +471,11 @@ export async function read_file_lines({ file_path, start_line, end_line }: { fil
 
     const slice = lines.slice(start - 1, end);
     const numberedLines = slice.map((line, idx) => `${start + idx}: ${line}`);
-    return `[Showing lines ${start}-${end} of ${totalLines} in ${file_path}]\n` + numberedLines.join("\n");
+    
+    // Generate relative import hints
+    const hints = await getRelativeImportHints(targetPath, content);
+    
+    return hints + `[Showing lines ${start}-${end} of ${totalLines} in ${file_path}]\n` + numberedLines.join("\n");
   } catch (e: any) {
     return `ERROR: ${e.message}`;
   }

@@ -994,11 +994,67 @@ export class Agent {
         throw abortErr;
       }
 
+      let plan = "";
+      try {
+        startSpinner("generating plan...");
+        const planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
+The plan must be a clear, logical sequence of steps.
+Format the plan strictly as a Markdown todo list using \`- [ ]\` checkboxes, like this:
+- [ ] Step 1: ...
+- [ ] Step 2: ...
+
+Do NOT wrap the output in markdown code blocks. Do NOT include any conversational preamble or postscript. Just output the todo checklist.
+
+User Request:
+"${userMessage}"
+
+Implementation plan (todo checklist):`;
+
+        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
+          model: this.model,
+          messages: [
+            ...this.memory.getAll().slice(0, 1), // system prompt with initial workspace context
+            { role: "user", content: planPrompt }
+          ],
+          temperature: 0.1,
+          stream: false,
+        }, 3, 1500, signal, true);
+
+        plan = responseObj.data.choices[0].message.content?.trim() || "";
+        if (plan.startsWith("```markdown")) {
+          plan = plan.slice(11).trim();
+        }
+        if (plan.startsWith("```")) {
+          plan = plan.slice(3).trim();
+        }
+        if (plan.endsWith("```")) {
+          plan = plan.slice(0, -3).trim();
+        }
+
+        const todoPath = path.join(process.cwd(), "TODO.md");
+        await fs.writeFile(todoPath, plan, "utf-8");
+        stopSpinner();
+
+        console.log(chalk.bold.cyan("\n📋 Proposed Task Plan (TODO.md):\n"));
+        console.log(chalk.gray(plan));
+        console.log(chalk.dim("\n" + "─".repeat(48) + "\n"));
+
+        // Re-initialize memory context so TODO.md is immediately in the workspace tree
+        await this.memory.init(this.memoryScope, "coder", true);
+      } catch (err: any) {
+        stopSpinner();
+        console.log(chalk.red(`\n⚠️ Failed to generate task plan (TODO.md): ${err.message}`));
+      }
+
       // ── Phase 1: Input & Enriched Context Pre-Parsing ──────────────────────
       startSpinner("thinking...");
 
       const diagnostics = extractDiagnostics(userMessage);
       let enrichedPrompt = userMessage;
+
+      if (plan) {
+        enrichedPrompt += "\n\n=== Initial Task Plan (TODO.md) ===\n" + plan + "\n====================================";
+      }
 
       if (diagnostics.length > 0) {
         updateSpinner("resolving files & context...");

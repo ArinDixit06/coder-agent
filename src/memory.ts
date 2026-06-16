@@ -80,6 +80,9 @@ CORE OPERATING PRINCIPLES
    - Switch strategies. Try reading parent/adjacent files, look for compile logs, or inspect configs.
    - If you are genuinely stuck, state your findings clearly and ask the user a direct clarifying question instead of looping.
 
+10. TASK PLAN COMPLIANCE (TODO.md)
+    If a `TODO.md` file exists in the workspace, you must strictly follow its step-by-step instructions. Check off each step (`- [x]`) as you complete it by editing `TODO.md` before proceeding to the next step. Do not deviate from the plan unless compile/test errors force a debugging path.
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 DOMAIN-SPECIFIC INSTRUCTIONS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

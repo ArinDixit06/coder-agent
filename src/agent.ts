@@ -932,6 +932,13 @@ async function callAPIWithRotationAndThrottling(
                     if (tc.function?.arguments) {
                       accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
                     }
+                    if (tc.function) {
+                      for (const key of Object.keys(tc.function)) {
+                        if (key !== "name" && key !== "arguments") {
+                          accumulatedToolCalls[idx].function[key] = tc.function[key];
+                        }
+                      }
+                    }
                     for (const key of Object.keys(tc)) {
                       if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
                         accumulatedToolCalls[idx][key] = tc[key];
@@ -972,48 +979,8 @@ async function callAPIWithRotationAndThrottling(
 
         // Flush remaining buffer in case the final chunk didn't end with a newline
         if (buffer.trim()) {
-          const trimmed = buffer.trim();
-          if (trimmed.startsWith("data: ") && trimmed !== "data: [DONE]") {
-            try {
-              const parsed = JSON.parse(trimmed.slice(6));
-              const choice = parsed.choices?.[0];
-              if (choice) {
-                const content = choice.delta?.content;
-                if (content) {
-                  accumulatedContent += content;
-                  if (!silent) {
-                    const maxLen = (process.stdout.columns || 80) - 20;
-                    let display = accumulatedContent.replace(/\r?\n/g, " ");
-                    if (display.length > maxLen) {
-                      display = "..." + display.slice(-maxLen + 3);
-                    }
-                    updateSpinner(chalk.dim("thinking: ") + chalk.gray(display));
-                  }
-                }
-                const toolCalls = choice.delta?.tool_calls;
-                if (toolCalls) {
-                  for (const tc of toolCalls) {
-                    const idx = tc.index ?? 0;
-                    if (!accumulatedToolCalls[idx]) {
-                      accumulatedToolCalls[idx] = {
-                        id: tc.id || "",
-                        type: "function",
-                        function: { name: "", arguments: "" }
-                      };
-                    }
-                    if (tc.id) accumulatedToolCalls[idx].id = tc.id;
-                    if (tc.function?.name) {
-                      accumulatedToolCalls[idx].function.name += tc.function.name;
-                    }
-                    if (tc.function?.arguments) {
-                      accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
-                    }
-                  }
-                }
-              }
-            } catch {}
-          }
-          buffer = "";
+          buffer += "\n";
+          processChunk(new Uint8Array());
         }
 
         if (!silent) {

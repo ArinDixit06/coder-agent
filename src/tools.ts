@@ -8,6 +8,34 @@ import { fileURLToPath } from "url";
 
 const execAsync = promisify(exec);
 
+// Helper to fetch with a network timeout
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  
+  let signal = controller.signal;
+  if (options.signal) {
+    const userSignal = options.signal;
+    if (userSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new Error("Aborted");
+    }
+    userSignal.addEventListener("abort", () => controller.abort());
+  }
+  
+  try {
+    const response = await fetch(url, { ...options, signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error) {
+    clearTimeout(timeoutId);
+    if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  }
+}
+
 // Helper to normalize file paths, especially handling leading slashes on Windows drive letters (e.g. /c:/... -> c:/...)
 function normalizeFilePath(p: string): string {
   let normalized = p;
@@ -391,7 +419,7 @@ export async function run_shell(
 export async function web_search({ query }: { query: string }, signal?: AbortSignal): Promise<string> {
   try {
     const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const res = await fetch(url, { signal });
+    const res = await fetchWithTimeout(url, { signal }, 10000);
     const data = (await res.json()) as any;
 
     const parts: string[] = [];
@@ -413,8 +441,14 @@ export async function web_search({ query }: { query: string }, signal?: AbortSig
   }
 }
 
-async function walkDir(dir: string, fileList: string[] = []): Promise<string[]> {
+async function walkDir(dir: string, fileList: string[] = [], startTime = Date.now()): Promise<string[]> {
   try {
+    if (Date.now() - startTime > 3000) {
+      throw new Error("Directory traversal timed out (limit: 3 seconds)");
+    }
+    if (fileList.length > 2000) {
+      throw new Error("Directory traversal limit exceeded (max: 2000 files)");
+    }
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
@@ -422,12 +456,16 @@ async function walkDir(dir: string, fileList: string[] = []): Promise<string[]> 
         continue;
       }
       if (entry.isDirectory()) {
-        await walkDir(fullPath, fileList);
+        await walkDir(fullPath, fileList, startTime);
       } else {
         fileList.push(fullPath);
       }
     }
-  } catch {}
+  } catch (e: any) {
+    if (e.message.includes("timed out") || e.message.includes("limit exceeded")) {
+      throw e;
+    }
+  }
   return fileList;
 }
 
@@ -484,6 +522,7 @@ export async function search_grep({ query, is_regex = false }: { query: string; 
   try {
     const allFiles = await walkDir(".");
     const matches: string[] = [];
+    const startTime = Date.now();
 
     let regex: RegExp;
     if (is_regex) {
@@ -494,7 +533,12 @@ export async function search_grep({ query, is_regex = false }: { query: string; 
     }
 
     for (const filePath of allFiles) {
+      if (Date.now() - startTime > 10000) {
+        return matches.slice(0, 50).join("\n") + `\n\nERROR: search_grep timed out after 10 seconds. ${matches.length} matches found.`;
+      }
       try {
+        const stats = await fs.stat(filePath);
+        if (stats.size > 1024 * 1024) continue; // skip files > 1MB
         const content = await fs.readFile(filePath, "utf-8");
         const lines = content.split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {

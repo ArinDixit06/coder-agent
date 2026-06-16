@@ -19,6 +19,34 @@ interface Diagnostic {
   endLineNumber?: number;
 }
 
+// Helper to fetch with a network timeout
+async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 45000): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  
+  let signal = controller.signal;
+  if (options.signal) {
+    const userSignal = options.signal;
+    if (userSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new Error("Aborted");
+    }
+    userSignal.addEventListener("abort", () => controller.abort());
+  }
+  
+  try {
+    const response = await fetch(url, { ...options, signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error: any) {
+    clearTimeout(timeoutId);
+    if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
+      throw new Error(`API Request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  }
+}
+
 // ─── Loading Spinner ──────────────────────────────────────────────────────────
 
 let spinnerTimer: NodeJS.Timeout | null = null;
@@ -692,12 +720,12 @@ async function callAPIWithRotationAndThrottling(
         headers["X-Title"] = "Coder Agent";
       }
 
-      const res = await fetch(endpoint, {
+      const res = await fetchWithTimeout(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify({ ...params, model: actualModelName }),
         signal
-      });
+      }, 45000);
       
       if (!res.ok) {
         const errText = await res.text();
@@ -996,6 +1024,14 @@ export class Agent {
 
       let plan = "";
       try {
+        // Heuristic: Skip plan generation/updating for short messages or conversational text
+        const isSimpleQuery = userMessage.length < 50 || 
+          /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
+        
+        if (isSimpleQuery) {
+          throw new Error("Skipping planning for simple or conversational query.");
+        }
+
         startSpinner("generating plan...");
         const todoPath = path.join(process.cwd(), "TODO.md");
         let existingTodo = "";
@@ -1035,13 +1071,12 @@ User Request:
 Implementation plan (todo checklist):`;
         }
 
-        const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and the codebase context, and create a step-by-step implementation plan (TODO checklist) to solve the request.`;
-        const workspaceContext = await getWorkspaceContext();
+        const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and codebase guidelines, and create or update a step-by-step implementation plan (TODO checklist) to solve the request.`;
 
         const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
           model: this.model,
           messages: [
-            { role: "system", content: `${planSystemPrompt}\n\n${workspaceContext}` },
+            { role: "system", content: planSystemPrompt },
             { role: "user", content: planPrompt }
           ],
           temperature: 0.1,

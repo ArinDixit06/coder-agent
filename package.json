@@ -1,6 +1,6 @@
 {
   "name": "coder-agent",
-  "version": "2.9.26",
+  "version": "2.9.27",
   "description": "CLI coding agent powered by Google Gemini",
   "type": "module",
   "main": "dist/index.js",

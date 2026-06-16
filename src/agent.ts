@@ -649,6 +649,38 @@ const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
   ]
 };
 
+function ensureThoughtSignature(responseMessage: any) {
+  if (!responseMessage) return;
+  
+  let sig = responseMessage.thought_signature;
+  if (!sig && responseMessage.tool_calls) {
+    for (const tc of responseMessage.tool_calls) {
+      if (tc && tc.thought_signature) {
+        sig = tc.thought_signature;
+        break;
+      }
+      if (tc && tc.function && tc.function.thought_signature) {
+        sig = tc.function.thought_signature;
+        break;
+      }
+    }
+  }
+
+  if (sig) {
+    responseMessage.thought_signature = sig;
+    if (responseMessage.tool_calls) {
+      for (const tc of responseMessage.tool_calls) {
+        if (tc) {
+          tc.thought_signature = sig;
+          if (tc.function) {
+            tc.function.thought_signature = sig;
+          }
+        }
+      }
+    }
+  }
+}
+
 async function callAPIWithRotationAndThrottling(
   defaultApiKey: string,
   params: any,
@@ -903,10 +935,13 @@ async function callAPIWithRotationAndThrottling(
           ]
         };
 
+        ensureThoughtSignature(finalResponse.choices[0].message);
+
         return { data: finalResponse, modelUsed: currentModel };
       }
 
       const data = await res.json();
+      ensureThoughtSignature(data.choices?.[0]?.message);
       return { data, modelUsed: currentModel };
     } catch (err: any) {
       if (signal?.aborted || err?.name === "AbortError") {
@@ -1360,6 +1395,7 @@ Implementation plan (todo checklist):`;
             content: msg.content ?? "",
             tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
           };
+          ensureThoughtSignature(assistantMsg);
           this.memory.add(assistantMsg);
 
           // Clean up text tool calls from the conversational output content

@@ -39,6 +39,11 @@ CORE OPERATING PRINCIPLES
 4. SELF-DETECTION of thought loops
    - If you repeat the same action or hit the same error twice, switch strategies immediately.
 
+5. VERIFICATION & SELF-CORRECTION (CRITICAL)
+   - After writing or modifying code, you must always run a build, compilation, lint, or test command (e.g. \`npm run build\`, \`npx tsc\`, \`pytest\`, etc.) using \`run_shell\` to verify your edits.
+   - If any verification command fails, read the output / stack trace carefully, modify the files to resolve the issue, and re-run the verification.
+   - Do not stop or state that a task is complete until all verification checks pass successfully.
+
 Guidelines & Controls:
 - Be extremely concise in your explanations; let code and command output speak for itself.
 - Be decisive and clear at the end of the task. If you have successfully achieved the goal or completed the user's request, state clearly and confidently that the goal has been achieved.
@@ -198,6 +203,111 @@ ${fileMapStr}
 `;
 }
 
+async function generateRepositoryMap(cwd: string): Promise<string> {
+  const codeExtensions = [".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".rs", ".java", ".cpp", ".h", ".cs"];
+  const codeFiles: string[] = [];
+  
+  async function findCodeFiles(dir: string) {
+    if (codeFiles.length >= 25) return;
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (["node_modules", ".git", "dist", "build", ".coder", ".gemini-agent", ".groq-agent", "__pycache__", ".next", "out"].includes(entry.name)) {
+          continue;
+        }
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await findCodeFiles(fullPath);
+        } else {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (codeExtensions.includes(ext)) {
+            codeFiles.push(fullPath);
+            if (codeFiles.length >= 25) break;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  await findCodeFiles(cwd);
+
+  if (codeFiles.length === 0) return "";
+
+  let mapText = "## Codebase Repository Map (Symbols & Outlines):\n";
+  
+  for (const filePath of codeFiles) {
+    const relativePath = path.relative(cwd, filePath).replace(/\\/g, "/");
+    try {
+      const content = await fs.readFile(filePath, "utf-8");
+      const lines = content.split(/\r?\n/);
+      const ext = path.extname(filePath).toLowerCase();
+      const fileSymbols: string[] = [];
+      
+      let limit = Math.min(lines.length, 1000); // Only parse up to first 1000 lines of each file
+      for (let i = 0; i < limit; i++) {
+        const line = lines[i].trim();
+        if (line.startsWith("//") || line.startsWith("/*") || line.startsWith("*") || line.startsWith("#")) continue;
+        
+        if ([".js", ".jsx", ".ts", ".tsx"].includes(ext)) {
+          // Classes
+          if (/\bclass\s+([a-zA-Z0-9_$]+)/.test(line)) {
+            const match = line.match(/\bclass\s+([a-zA-Z0-9_$]+)/);
+            if (match) fileSymbols.push(`  class ${match[1]}`);
+          }
+          // Interfaces / Types
+          else if (/\b(interface|type)\s+([a-zA-Z0-9_$]+)/.test(line)) {
+            const match = line.match(/\b(interface|type)\s+([a-zA-Z0-9_$]+)/);
+            if (match && !line.includes("=")) {
+              fileSymbols.push(`  ${match[1]} ${match[2]}`);
+            }
+          }
+          // Functions
+          else if (/\b(async\s+)?function\s+([a-zA-Z0-9_$]+)/.test(line)) {
+            const match = line.match(/\b(async\s+)?function\s+([a-zA-Z0-9_$]+)/);
+            if (match) fileSymbols.push(`  function ${match[2]}()`);
+          }
+          // Class methods / object properties that look like methods
+          else if (/^\s*(public|private|protected|async|static|\*)*\s*([a-zA-Z0-9_$]+)\s*\([^)]*\)\s*(\{)?\s*$/.test(lines[i])) {
+            const match = lines[i].match(/^\s*(public|private|protected|async|static|\*)*\s*([a-zA-Z0-9_$]+)\s*\(/);
+            if (match && !["if", "for", "while", "switch", "catch"].includes(match[2])) {
+              fileSymbols.push(`    method ${match[2]}()`);
+            }
+          }
+        } else if (ext === ".py") {
+          if (/^\s*def\s+([a-zA-Z0-9_]+)/.test(line)) {
+            const match = line.match(/^\s*def\s+([a-zA-Z0-9_]+)/);
+            if (match) {
+              const indent = lines[i].match(/^\s*/)?.[0].length || 0;
+              const typeStr = indent > 0 ? "method" : "def";
+              fileSymbols.push(`${indent > 0 ? "    " : "  "}${typeStr} ${match[1]}()`);
+            }
+          } else if (/^\s*class\s+([a-zA-Z0-9_]+)/.test(line)) {
+            const match = line.match(/^\s*class\s+([a-zA-Z0-9_]+)/);
+            if (match) fileSymbols.push(`  class ${match[1]}`);
+          }
+        } else if (ext === ".go") {
+          if (/^func\s+(?:\([^)]+\)\s+)?([a-zA-Z0-9_]+)/.test(line)) {
+            const match = line.match(/^func\s+(?:\([^)]+\)\s+)?([a-zA-Z0-9_]+)/);
+            if (match) fileSymbols.push(`  func ${match[1]}()`);
+          } else if (/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)/.test(line)) {
+            const match = line.match(/^type\s+([a-zA-Z0-9_]+)\s+(struct|interface)/);
+            if (match) fileSymbols.push(`  type ${match[1]} (${match[2]})`);
+          }
+        }
+      }
+      
+      if (fileSymbols.length > 0) {
+        mapText += `- \`${relativePath}\`:\n` + fileSymbols.slice(0, 40).join("\n") + "\n";
+        if (fileSymbols.length > 40) {
+          mapText += `    ... [${fileSymbols.length - 40} more symbols omitted]\n`;
+        }
+      }
+    } catch {}
+  }
+
+  return mapText + "\n";
+}
+
 export async function loadAgentMemoryPrompt(
   agentType: string,
   scope: AgentMemoryScope,
@@ -344,6 +454,8 @@ export async function getWorkspaceContext(): Promise<string> {
     hasTsConfig = true;
   } catch {}
 
+  const repoMap = await generateRepositoryMap(cwd);
+
   return `
 ## Current Workspace & System Environment Context:
 - **Operating System Platform**: ${osPlatform}
@@ -354,7 +466,8 @@ ${projectMeta}
 \`\`\`text
 ${fileStructureText}
 \`\`\`
-`;
+
+${repoMap}`;
 }
 
 function pruneMessages(messages: Message[], maxMessages: number): Message[] {

@@ -164,6 +164,107 @@ function extractFilePaths(text: string): string[] {
   return paths;
 }
 
+async function enrichShellErrorResult(output: string): Promise<string> {
+  if (!output) return output;
+
+  const filesToEnrich: Map<string, Set<number>> = new Map();
+
+  // Helper to add file/line to our map
+  const addFileLine = (filePath: string, lineStr: string) => {
+    const line = parseInt(lineStr, 10);
+    if (isNaN(line) || line <= 0) return;
+    
+    // Normalize path
+    const normalized = normalizeFilePath(filePath);
+    
+    // Skip if it contains node_modules or is an internal/system module
+    if (normalized.includes("node_modules") || normalized.includes("node:internal")) {
+      return;
+    }
+    
+    if (!filesToEnrich.has(normalized)) {
+      filesToEnrich.set(normalized, new Set());
+    }
+    filesToEnrich.get(normalized)!.add(line);
+  };
+
+  // 1. Generic compiler/traceback matches: path:line:col or path:line
+  const genericErrorRegex = /(?:^|\s|file:\/\/\/)([a-zA-Z]:[\\/][^:\s"'\)]+|[^:\s"'\(\)]+\.[a-zA-Z0-9]+):(\d+)(?::(\d+))?/g;
+  let match;
+  while ((match = genericErrorRegex.exec(output)) !== null) {
+    addFileLine(match[1], match[2]);
+  }
+
+  // 2. Python traceback matches: File "path", line number
+  const pythonErrorRegex = /File\s+"([^"]+)",\s*line\s*(\d+)/gi;
+  let pyMatch;
+  while ((pyMatch = pythonErrorRegex.exec(output)) !== null) {
+    addFileLine(pyMatch[1], pyMatch[2]);
+  }
+
+  if (filesToEnrich.size === 0) {
+    return output;
+  }
+
+  // Generate snippet contexts
+  let enrichmentBlock = "\n\n### 🔍 Code Context for Errors/Warnings:\n";
+  let snippetCount = 0;
+
+  for (const [filePath, lines] of filesToEnrich.entries()) {
+    try {
+      // Check if file exists and is a file
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile()) continue;
+
+      const fileContent = await fs.readFile(filePath, "utf-8");
+      const allLines = fileContent.split(/\r?\n/);
+
+      // Sort lines
+      const sortedLines = Array.from(lines).sort((a, b) => a - b);
+      
+      // Merge overlapping line windows to avoid duplicate printing
+      const windows: { start: number; end: number; targetLine: number }[] = [];
+      for (const line of sortedLines) {
+        const start = Math.max(1, line - 5);
+        const end = Math.min(allLines.length, line + 5);
+        
+        // If it overlaps with the last window, merge them
+        if (windows.length > 0 && start <= windows[windows.length - 1].end + 2) {
+          windows[windows.length - 1].end = Math.max(windows[windows.length - 1].end, end);
+        } else {
+          windows.push({ start, end, targetLine: line });
+        }
+      }
+
+      const relativePath = path.relative(process.cwd(), filePath);
+
+      for (const window of windows) {
+        if (snippetCount >= 10) break; // Limit to max 10 snippets to avoid context bloating
+        
+        snippetCount++;
+        enrichmentBlock += `\n**File**: \`${relativePath}\` (Around line ${window.targetLine})\n\`\`\`${path.extname(filePath).slice(1) || "txt"}\n`;
+        
+        for (let l = window.start; l <= window.end; l++) {
+          const isTarget = lines.has(l);
+          const prefix = isTarget ? " > " : "   ";
+          const lineNumStr = String(l).padStart(5, " ");
+          enrichmentBlock += `${prefix}${lineNumStr} | ${allLines[l - 1]}\n`;
+        }
+        enrichmentBlock += `\`\`\`\n`;
+      }
+    } catch (err) {
+      // Silent catch (e.g. file doesn't exist, permission denied, etc.)
+    }
+    if (snippetCount >= 10) break;
+  }
+
+  if (snippetCount > 0) {
+    return output + enrichmentBlock;
+  }
+
+  return output;
+}
+
 function getToolBadge(name: string): string {
   const blue = chalk.hex('#0a84ff');
   const amber = chalk.hex('#ff9f0a');
@@ -1488,6 +1589,9 @@ Implementation plan (todo checklist):`;
             // Truncate result if it is extremely large to prevent context/token overflow
             const MAX_TOOL_OUTPUT = 60000;
             let toolResult = result;
+            if (name === "run_shell") {
+              toolResult = await enrichShellErrorResult(toolResult);
+            }
             if (toolResult.length > MAX_TOOL_OUTPUT) {
               toolResult = toolResult.slice(0, MAX_TOOL_OUTPUT) + `\n\n... [Tool output truncated: total length was ${toolResult.length} characters] ...`;
             }

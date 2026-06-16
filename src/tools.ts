@@ -9,7 +9,7 @@ import { fileURLToPath } from "url";
 const execAsync = promisify(exec);
 
 // Helper to fetch with a network timeout
-async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 10000): Promise<Response> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   
@@ -27,7 +27,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
     const response = await fetch(url, { ...options, signal });
     clearTimeout(timeoutId);
     return response;
-  } catch (error) {
+  } catch (error: any) {
     clearTimeout(timeoutId);
     if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
       throw new Error(`Request timed out after ${timeoutMs}ms`);

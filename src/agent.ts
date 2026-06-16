@@ -594,7 +594,7 @@ function getRequiredDelayMs(provider: string, model: string): number {
         return 6000; // 6s for Pro (allows faster tool loop)
       }
       if (lowercaseModel.includes("gemma")) {
-        return 500; // 500ms for Gemma models
+        return 1000; // 1000ms for Gemma models
       }
       return 1000; // 1s for Flash
     case "groq":
@@ -895,6 +895,10 @@ async function callAPIWithRotationAndThrottling(
       return { data, modelUsed: currentModel };
     } catch (err: any) {
       if (signal?.aborted || err?.name === "AbortError") {
+        throw err;
+      }
+      // If error is local configuration error (e.g. missing API key), throw immediately without rotating
+      if (err.message && (err.message.includes("API key for provider") || err.message.includes("missing"))) {
         throw err;
       }
       totalRotations++;

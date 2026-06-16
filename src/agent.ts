@@ -742,6 +742,7 @@ async function callAPIWithRotationAndThrottling(
         let buffer = "";
         let accumulatedContent = "";
         let accumulatedToolCalls: any[] = [];
+        let extraMessageFields: any = {};
 
         const processChunk = (chunk: Uint8Array) => {
           buffer += decoder.decode(chunk, { stream: true });
@@ -759,6 +760,14 @@ async function callAPIWithRotationAndThrottling(
                 const choice = parsed.choices?.[0];
                 if (!choice) continue;
 
+                const delta = choice.delta;
+                if (delta) {
+                  for (const key of Object.keys(delta)) {
+                    if (key !== "role" && key !== "content" && key !== "tool_calls") {
+                      extraMessageFields[key] = delta[key];
+                    }
+                  }
+                }
                 const content = choice.delta?.content;
                 if (content) {
                   accumulatedContent += content;
@@ -789,6 +798,12 @@ async function callAPIWithRotationAndThrottling(
                     }
                     if (tc.function?.arguments) {
                       accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
+                    }
+                    // Preserve extra metadata fields (like thought_signature, extra_content, etc.)
+                    for (const key of Object.keys(tc)) {
+                      if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
+                        accumulatedToolCalls[idx][key] = tc[key];
+                      }
                     }
                   }
                 }
@@ -882,7 +897,8 @@ async function callAPIWithRotationAndThrottling(
               message: {
                 role: "assistant",
                 content: accumulatedContent,
-                tool_calls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls.filter(Boolean) : undefined
+                tool_calls: accumulatedToolCalls.length > 0 ? accumulatedToolCalls.filter(Boolean) : undefined,
+                ...extraMessageFields
               }
             }
           ]
@@ -1299,6 +1315,7 @@ Implementation plan (todo checklist):`;
 
         // Save assistant message to memory
         const assistantMsg: Message = {
+          ...msg,
           role: "assistant",
           content: msg.content ?? "",
           tool_calls: toolCalls.length > 0 ? toolCalls : undefined,

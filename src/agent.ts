@@ -47,34 +47,6 @@ async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 4500
   }
 }
 
-// Helper to fetch with a network timeout
-async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 45000): Promise<Response> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  
-  let signal = controller.signal;
-  if (options.signal) {
-    const userSignal = options.signal;
-    if (userSignal.aborted) {
-      clearTimeout(timeoutId);
-      throw new Error("Aborted");
-    }
-    userSignal.addEventListener("abort", () => controller.abort());
-  }
-  
-  try {
-    const response = await fetch(url, { ...options, signal });
-    clearTimeout(timeoutId);
-    return response;
-  } catch (error: any) {
-    clearTimeout(timeoutId);
-    if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
-      throw new Error(`API Request timed out after ${timeoutMs}ms`);
-    }
-    throw error;
-  }
-}
-
 // ─── Loading Spinner ──────────────────────────────────────────────────────────
 
 let spinnerTimer: NodeJS.Timeout | null = null;
@@ -771,7 +743,6 @@ async function callAPIWithRotationAndThrottling(
         let accumulatedContent = "";
         let accumulatedToolCalls: any[] = [];
         let extraMessageFields: any = {};
-        let extraMessageFields: any = {};
 
         const processChunk = (chunk: Uint8Array) => {
           buffer += decoder.decode(chunk, { stream: true });
@@ -789,14 +760,6 @@ async function callAPIWithRotationAndThrottling(
                 const choice = parsed.choices?.[0];
                 if (!choice) continue;
 
-                const delta = choice.delta;
-                if (delta) {
-                  for (const key of Object.keys(delta)) {
-                    if (key !== "role" && key !== "content" && key !== "tool_calls") {
-                      extraMessageFields[key] = delta[key];
-                    }
-                  }
-                }
                 const delta = choice.delta;
                 if (delta) {
                   for (const key of Object.keys(delta)) {
@@ -836,7 +799,6 @@ async function callAPIWithRotationAndThrottling(
                     if (tc.function?.arguments) {
                       accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
                     }
-                    // Preserve extra metadata fields (like thought_signature, extra_content, etc.)
                     for (const key of Object.keys(tc)) {
                       if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
                         accumulatedToolCalls[idx][key] = tc[key];
@@ -913,11 +875,6 @@ async function callAPIWithRotationAndThrottling(
                     if (tc.function?.arguments) {
                       accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
                     }
-                    for (const key of Object.keys(tc)) {
-                      if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
-                        accumulatedToolCalls[idx][key] = tc[key];
-                      }
-                    }
                   }
                 }
               }
@@ -955,7 +912,6 @@ async function callAPIWithRotationAndThrottling(
       if (signal?.aborted || err?.name === "AbortError") {
         throw err;
       }
-      // If error is local configuration error (e.g. missing API key), throw immediately without rotating
       if (err.message && (err.message.includes("API key for provider") || err.message.includes("missing"))) {
         throw err;
       }
@@ -1102,23 +1058,23 @@ export class Agent {
       if (this.mode === "agent") {
         try {
           // Heuristic: Skip plan generation/updating for short messages or conversational text
-        const isSimpleQuery = userMessage.length < 50 || 
-          /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
-        
-        if (isSimpleQuery) {
-          throw new Error("Skipping planning for simple or conversational query.");
-        }
+          const isSimpleQuery = userMessage.length < 50 || 
+            /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
+          
+          if (isSimpleQuery) {
+            throw new Error("Skipping planning for simple or conversational query.");
+          }
 
-        startSpinner("generating plan...");
-        const todoPath = path.join(process.cwd(), "TODO.md");
-        let existingTodo = "";
-        try {
-          existingTodo = await fs.readFile(todoPath, "utf-8");
-        } catch {}
+          startSpinner("generating plan...");
+          const todoPath = path.join(process.cwd(), "TODO.md");
+          let existingTodo = "";
+          try {
+            existingTodo = await fs.readFile(todoPath, "utf-8");
+          } catch {}
 
-        let planPrompt = "";
-        if (existingTodo.trim()) {
-          planPrompt = `You are a professional software engineer. A TODO checklist already exists for the current task. Based on the user's new request, you must update the checklist.
+          let planPrompt = "";
+          if (existingTodo.trim()) {
+            planPrompt = `You are a professional software engineer. A TODO checklist already exists for the current task. Based on the user's new request, you must update the checklist.
 You must:
 1. Retain all existing TODO checklist items and their current status (do NOT change checked items \`- [x]\` to unchecked \`- [ ]\`).
 2. Add new step-by-step checklist items needed to fulfill the new request to the end of the existing list (or integrate them logically).
@@ -1133,8 +1089,8 @@ User's New Request:
 "${userMessage}"
 
 Updated implementation plan (todo checklist):`;
-        } else {
-          planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
+          } else {
+            planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
 The plan must be a clear, logical sequence of steps.
 Format the plan strictly as a Markdown todo list using \`- [ ]\` checkboxes, like this:
 - [ ] Step 1: ...
@@ -1146,30 +1102,30 @@ User Request:
 "${userMessage}"
 
 Implementation plan (todo checklist):`;
-        }
+          }
 
-        const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and codebase guidelines, and create or update a step-by-step implementation plan (TODO checklist) to solve the request.`;
+          const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and codebase guidelines, and create or update a step-by-step implementation plan (TODO checklist) to solve the request.`;
 
-        const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
-          model: this.model,
-          messages: [
-            { role: "system", content: planSystemPrompt },
-            { role: "user", content: planPrompt }
-          ],
-          temperature: 0.1,
-          stream: false,
-        }, 3, 1500, signal, true);
+          const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
+            model: this.model,
+            messages: [
+              { role: "system", content: planSystemPrompt },
+              { role: "user", content: planPrompt }
+            ],
+            temperature: 0.1,
+            stream: false,
+          }, 3, 1500, signal, true);
 
-        plan = responseObj.data.choices[0].message.content?.trim() || "";
-        if (plan.startsWith("```markdown")) {
-          plan = plan.slice(11).trim();
-        }
-        if (plan.startsWith("```")) {
-          plan = plan.slice(3).trim();
-        }
-        if (plan.endsWith("```")) {
-          plan = plan.slice(0, -3).trim();
-        }
+          plan = responseObj.data.choices[0].message.content?.trim() || "";
+          if (plan.startsWith("```markdown")) {
+            plan = plan.slice(11).trim();
+          }
+          if (plan.startsWith("```")) {
+            plan = plan.slice(3).trim();
+          }
+          if (plan.endsWith("```")) {
+            plan = plan.slice(0, -3).trim();
+          }
 
           await fs.writeFile(todoPath, plan, "utf-8");
           stopSpinner();
@@ -1186,100 +1142,88 @@ Implementation plan (todo checklist):`;
         }
       }
 
-      // ── Phase 1: Input & Enriched Context Pre-Parsing ──────────────────────
-      startSpinner("thinking...");
-
       let enrichedPrompt = userMessage;
       if (this.mode === "agent") {
+        // ── Phase 1: Input & Enriched Context Pre-Parsing ──────────────────────
+        startSpinner("thinking...");
         const diagnostics = extractDiagnostics(userMessage);
         if (plan) {
           enrichedPrompt += "\n\n=== Initial Task Plan (TODO.md) ===\n" + plan + "\n====================================";
         }
         if (diagnostics.length > 0) {
-        updateSpinner("resolving files & context...");
-        const contexts: string[] = [];
-
-        for (const diag of diagnostics) {
-          if (signal?.aborted) {
-            const abortErr = new Error("The user aborted a request.");
-            abortErr.name = "AbortError";
-            throw abortErr;
-          }
-          const filePath = normalizeFilePath(diag.resource);
-          try {
-            const content = await fs.readFile(filePath, "utf-8");
-            const lines = content.split(/\r?\n/);
-            const startLine = Math.max(1, diag.startLineNumber - 10);
-            const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
-            
-            const slice = lines.slice(startLine - 1, endLine);
-            const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
-            
-            contexts.push(`File contents of ${filePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
-          } catch (err: any) {
-            try {
-              const relativePath = path.relative("/", filePath).replace(/^[a-zA-Z]:/, "").replace(/^\\+|^[//]+/, "");
-              const localContent = await fs.readFile(relativePath, "utf-8");
-              const lines = localContent.split(/\r?\n/);
-              const startLine = Math.max(1, diag.startLineNumber - 10);
-              const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
-              
-              const slice = lines.slice(startLine - 1, endLine);
-              const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
-              
-              contexts.push(`File contents of resolved path ${relativePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
-            } catch {
-              contexts.push(`[File Context: failed to read path ${filePath} - ${err.message}]`);
+          updateSpinner("resolving files & context...");
+          const contexts = [];
+          for (const diag of diagnostics) {
+            if (signal?.aborted) {
+              const abortErr = new Error("The user aborted a request.");
+              abortErr.name = "AbortError";
+              throw abortErr;
             }
-          }
-        }
-
-        enrichedPrompt += "\n\n=== Enriched Code Context (Auto-Parsed) ===\n" + contexts.join("\n\n") + "\n===========================================";
-      }
-
-      // Auto-resolve any file paths explicitly mentioned in the user message
-      try {
-        const potentialPaths = extractFilePaths(userMessage);
-        const autoResolvedContexts: string[] = [];
-        
-        for (const rawPath of potentialPaths) {
-          // Skip if already in diagnostics to avoid duplication
-          if (diagnostics.some(d => d.resource.toLowerCase().includes(rawPath.toLowerCase()))) {
-            continue;
-          }
-          
-          const filePath = normalizeFilePath(rawPath);
-          try {
-            const stats = await fs.stat(filePath);
-            if (stats.isFile()) {
+            const filePath = normalizeFilePath(diag.resource);
+            try {
               const content = await fs.readFile(filePath, "utf-8");
               const lines = content.split(/\r?\n/);
-              const fileContentText = lines.length > 800
-                ? lines.slice(0, 800).join("\n") + "\n... [Content truncated: first 800 lines shown] ..."
-                : content;
-              autoResolvedContexts.push(`File: ${rawPath}\n\`\`\`\n${fileContentText}\n\`\`\``);
+              const startLine = Math.max(1, diag.startLineNumber - 10);
+              const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
+              const slice = lines.slice(startLine - 1, endLine);
+              const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
+              contexts.push(`File contents of ${filePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
+            } catch (err: any) {
+              try {
+                const relativePath = path.relative("/", filePath).replace(/^[a-zA-Z]:/, "").replace(/^\\+|^[\/]+/, "");
+                const localContent = await fs.readFile(relativePath, "utf-8");
+                const lines = localContent.split(/\r?\n/);
+                const startLine = Math.max(1, diag.startLineNumber - 10);
+                const endLine = Math.min(lines.length, (diag.endLineNumber || diag.startLineNumber) + 10);
+                const slice = lines.slice(startLine - 1, endLine);
+                const numberedLines = slice.map((line, idx) => `${startLine + idx}: ${line}`);
+                contexts.push(`File contents of resolved path ${relativePath} (around line ${diag.startLineNumber}):\n` + numberedLines.join("\n"));
+              } catch {
+                contexts.push(`[File Context: failed to read path ${filePath} - ${err.message}]`);
+              }
             }
-          } catch {
+          }
+          enrichedPrompt += "\n\n=== Enriched Code Context (Auto-Parsed) ===\n" + contexts.join("\n\n") + "\n===========================================";
+        }
+
+        // Auto-resolve any file paths explicitly mentioned in the user message
+        try {
+          const potentialPaths = extractFilePaths(userMessage);
+          const mentionedFiles = [];
+          for (const rawPath of potentialPaths) {
+            if (diagnostics.some(d => d.resource.toLowerCase().includes(rawPath.toLowerCase()))) {
+              continue;
+            }
+            const filePath = normalizeFilePath(rawPath);
             try {
-              // Try resolving relative path if absolute resolution failed
-              const relativePath = path.relative("/", filePath).replace(/^[a-zA-Z]:/, "").replace(/^\\+|^[//]+/, "");
-              const stats = await fs.stat(relativePath);
+              const stats = await fs.stat(filePath);
               if (stats.isFile()) {
-                const content = await fs.readFile(relativePath, "utf-8");
-                const lines = content.split(/\r?\n/);
-                const fileContentText = lines.length > 800
-                  ? lines.slice(0, 800).join("\n") + "\n... [Content truncated: first 800 lines shown] ..."
-                  : content;
-                autoResolvedContexts.push(`File: ${rawPath}\n\`\`\`\n${fileContentText}\n\`\`\``);
+                mentionedFiles.push(path.relative(process.cwd(), filePath).replace(/\\/g, "/"));
               }
             } catch {}
           }
-        }
-        
-        if (autoResolvedContexts.length > 0) {
-          enrichedPrompt += "\n\n=== Auto-Resolved File Context ===\n" + autoResolvedContexts.join("\n\n") + "\n===================================";
-        }
-      } catch {}
+          if (mentionedFiles.length > 0) {
+            enrichedPrompt += "\n\nℹ️ Note: The user's query mentions these files: " + mentionedFiles.map(f => `\`${f}\``).join(", ") + ". Read them on-demand if needed.";
+          }
+        } catch {}
+
+        // Inject targeted focus instruction based on TODO.md state
+        try {
+          const todoPath = path.join(process.cwd(), "TODO.md");
+          const todoContent = await fs.readFile(todoPath, "utf-8");
+          const lines = todoContent.split(/\r?\n/);
+          let nextStep = "";
+          for (const line of lines) {
+            if (line.trim().startsWith("- [ ]")) {
+              nextStep = line.replace("- [ ]", "").trim();
+              break;
+            }
+          }
+          if (nextStep) {
+            enrichedPrompt += `\n\n🎯 CURRENT TASK TARGET: "${nextStep}"\nYou must focus EXCLUSIVELY on completing this single target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`;
+          }
+        } catch {}
+      }
 
       this.memory.add({ role: "user", content: enrichedPrompt });
 
@@ -1439,7 +1383,6 @@ Implementation plan (todo checklist):`;
             }
           }
 
-          updateSpinner(`thinking (running tool ${name})...`);
           updateSpinner(`thinking (running tool ${name})...`);
           const result = await dispatchTool(name, args, this.confirmHandler, signal);
           lastToolName = name;

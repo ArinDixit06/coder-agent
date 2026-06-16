@@ -2,7 +2,7 @@ import chalk from "chalk";
 import * as path from "path";
 import * as fs from "fs/promises";
 import { TOOL_DEFINITIONS, dispatchTool } from "./tools.js";
-import { Memory, Message, AgentMemoryScope, getAgentMemoryEntrypoint } from "./memory.js";
+import { Memory, Message, AgentMemoryScope, getAgentMemoryEntrypoint, getWorkspaceContext } from "./memory.js";
 import { getProviderApiKey } from "./config.js";
 
 interface ExtractedToolCall {
@@ -566,7 +566,7 @@ function getRequiredDelayMs(provider: string, model: string): number {
         return 6000; // 6s for Pro (allows faster tool loop)
       }
       if (lowercaseModel.includes("gemma")) {
-        return 2000; // 2s for Gemma models
+        return 500; // 500ms for Gemma models
       }
       return 1000; // 1s for Flash
     case "groq":
@@ -997,7 +997,31 @@ export class Agent {
       let plan = "";
       try {
         startSpinner("generating plan...");
-        const planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
+        const todoPath = path.join(process.cwd(), "TODO.md");
+        let existingTodo = "";
+        try {
+          existingTodo = await fs.readFile(todoPath, "utf-8");
+        } catch {}
+
+        let planPrompt = "";
+        if (existingTodo.trim()) {
+          planPrompt = `You are a professional software engineer. A TODO checklist already exists for the current task. Based on the user's new request, you must update the checklist.
+You must:
+1. Retain all existing TODO checklist items and their current status (do NOT change checked items \`- [x]\` to unchecked \`- [ ]\`).
+2. Add new step-by-step checklist items needed to fulfill the new request to the end of the existing list (or integrate them logically).
+3. Format the entire checklist strictly as a Markdown todo list using \`- [ ]\` and \`- [x]\` checkboxes.
+
+Do NOT wrap the output in markdown code blocks. Do NOT include any conversational preamble or postscript. Just output the updated todo checklist.
+
+Existing TODO checklist:
+${existingTodo}
+
+User's New Request:
+"${userMessage}"
+
+Updated implementation plan (todo checklist):`;
+        } else {
+          planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
 The plan must be a clear, logical sequence of steps.
 Format the plan strictly as a Markdown todo list using \`- [ ]\` checkboxes, like this:
 - [ ] Step 1: ...
@@ -1009,11 +1033,15 @@ User Request:
 "${userMessage}"
 
 Implementation plan (todo checklist):`;
+        }
+
+        const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and the codebase context, and create a step-by-step implementation plan (TODO checklist) to solve the request.`;
+        const workspaceContext = await getWorkspaceContext();
 
         const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
           model: this.model,
           messages: [
-            ...this.memory.getAll().slice(0, 1), // system prompt with initial workspace context
+            { role: "system", content: `${planSystemPrompt}\n\n${workspaceContext}` },
             { role: "user", content: planPrompt }
           ],
           temperature: 0.1,
@@ -1031,7 +1059,6 @@ Implementation plan (todo checklist):`;
           plan = plan.slice(0, -3).trim();
         }
 
-        const todoPath = path.join(process.cwd(), "TODO.md");
         await fs.writeFile(todoPath, plan, "utf-8");
         stopSpinner();
 

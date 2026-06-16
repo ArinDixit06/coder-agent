@@ -511,7 +511,7 @@ ${memoryContent}
 `;
 }
 
-async function getWorkspaceContext(): Promise<string> {
+export async function getWorkspaceContext(): Promise<string> {
   const osPlatform = os.platform();
   const cwd = process.cwd();
   

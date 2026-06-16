@@ -47,6 +47,34 @@ async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 4500
   }
 }
 
+// Helper to fetch with a network timeout
+async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 45000): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  
+  let signal = controller.signal;
+  if (options.signal) {
+    const userSignal = options.signal;
+    if (userSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new Error("Aborted");
+    }
+    userSignal.addEventListener("abort", () => controller.abort());
+  }
+  
+  try {
+    const response = await fetch(url, { ...options, signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error: any) {
+    clearTimeout(timeoutId);
+    if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
+      throw new Error(`API Request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  }
+}
+
 // ─── Loading Spinner ──────────────────────────────────────────────────────────
 
 let spinnerTimer: NodeJS.Timeout | null = null;
@@ -743,6 +771,7 @@ async function callAPIWithRotationAndThrottling(
         let accumulatedContent = "";
         let accumulatedToolCalls: any[] = [];
         let extraMessageFields: any = {};
+        let extraMessageFields: any = {};
 
         const processChunk = (chunk: Uint8Array) => {
           buffer += decoder.decode(chunk, { stream: true });
@@ -760,6 +789,14 @@ async function callAPIWithRotationAndThrottling(
                 const choice = parsed.choices?.[0];
                 if (!choice) continue;
 
+                const delta = choice.delta;
+                if (delta) {
+                  for (const key of Object.keys(delta)) {
+                    if (key !== "role" && key !== "content" && key !== "tool_calls") {
+                      extraMessageFields[key] = delta[key];
+                    }
+                  }
+                }
                 const delta = choice.delta;
                 if (delta) {
                   for (const key of Object.keys(delta)) {
@@ -876,6 +913,11 @@ async function callAPIWithRotationAndThrottling(
                     if (tc.function?.arguments) {
                       accumulatedToolCalls[idx].function.arguments += tc.function.arguments;
                     }
+                    for (const key of Object.keys(tc)) {
+                      if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
+                        accumulatedToolCalls[idx][key] = tc[key];
+                      }
+                    }
                   }
                 }
               }
@@ -927,7 +969,7 @@ async function callAPIWithRotationAndThrottling(
         const nextModel = rotationList[modelIndex];
         
         if (!silent) {
-          updateSpinner("thinking (rotating model)...");
+          updateSpinner(`thinking (rotating model to ${nextModel})...`);
         }
 
         // Delay on rate limits or server errors before sending next request
@@ -1398,6 +1440,7 @@ Implementation plan (todo checklist):`;
           }
 
           updateSpinner(`thinking (running tool ${name})...`);
+          updateSpinner(`thinking (running tool ${name})...`);
           const result = await dispatchTool(name, args, this.confirmHandler, signal);
           lastToolName = name;
           
@@ -1408,11 +1451,20 @@ Implementation plan (todo checklist):`;
           }
 
           // Generate outcome result status line
-          const isError = result.startsWith("ERROR:");
+          const isError = result.startsWith("ERROR:") || (name === "run_shell" && /EXIT (?!0)\d+/.test(result));
           if (isError) {
-            statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(result.slice(6).trim())}`);
+            let errMsg = result.startsWith("ERROR:") ? result.slice(6).trim() : result;
+            if (name === "run_shell") {
+              const match = result.match(/EXIT (\d+)/);
+              errMsg = `command failed with exit code ${match ? match[1] : "?"}`;
+            }
+            statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(errMsg)}`);
           } else {
             statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
+          }
+
+          if (result.length > 60000) {
+            statusLines.push(`${chalk.hex('#ff9f0a')('⚠')} ${chalk.gray("output truncated to save token context")}`);
           }
 
           // Truncate result if it is extremely large to prevent context/token overflow

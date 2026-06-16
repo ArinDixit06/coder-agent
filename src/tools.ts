@@ -36,6 +36,34 @@ async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 1000
   }
 }
 
+// Helper to fetch with a network timeout
+async function fetchWithTimeout(url: string, options: any = {}, timeoutMs = 10000): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  
+  let signal = controller.signal;
+  if (options.signal) {
+    const userSignal = options.signal;
+    if (userSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new Error("Aborted");
+    }
+    userSignal.addEventListener("abort", () => controller.abort());
+  }
+  
+  try {
+    const response = await fetch(url, { ...options, signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch (error: any) {
+    clearTimeout(timeoutId);
+    if (error.name === "AbortError" && (!options.signal || !options.signal.aborted)) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  }
+}
+
 // Helper to normalize file paths, especially handling leading slashes on Windows drive letters (e.g. /c:/... -> c:/...)
 function normalizeFilePath(p: string): string {
   let normalized = p;

@@ -157,7 +157,18 @@ async function main() {
   const queryArgs: string[] = [];
 
   // Parse arguments manually
+  let tempModeArg: "ask" | "agent" | undefined;
   for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--mode") {
+      const mode = args[i + 1] as any;
+      if (mode !== "ask" && mode !== "agent") {
+        console.log(chalk.hex('#ff453a')('✕ error'));
+        console.log(chalk.dim("  Invalid mode. Choose 'ask' or 'agent'."));
+        process.exit(1);
+      }
+      tempModeArg = mode;
+      i++;
+    } else
     if (args[i] === "--model") {
       tempModel = args[i + 1];
       i++; // skip next arg
@@ -372,6 +383,7 @@ async function main() {
         console.log(`  ${chalk.hex('#0a84ff')('/key')}   ${chalk.gray('[provider] [api_key]')} ${chalk.dim('— Set/save API keys globally')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/clear')}        ${chalk.dim('— Wipe conversation memory')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/mode')}         ${chalk.dim('— View or switch mode (ask/agent)')}`);
+        console.log(`  ${chalk.hex('#0a84ff')('/mode')}         ${chalk.dim('— View or switch mode (ask/agent)')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/status')}       ${chalk.dim('— Show active model and memory usage')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/help')}         ${chalk.dim('— Show help screen')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/exit')}         ${chalk.dim('— Exit Coder')}`);
@@ -407,6 +419,25 @@ async function main() {
 
     if (trimmed === "/status") {
       console.log(chalk.dim(`session · ${agent.memoryStatus()}`));
+      if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
+      return;
+    }
+
+    if (trimmed.startsWith("/mode")) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length === 1) {
+        console.log(chalk.dim(`mode    `) + chalk.gray(agent.getMode()));
+        console.log(chalk.gray(`options `) + chalk.gray("ask · agent"));
+      } else {
+        const newMode = parts[1].toLowerCase();
+        if (newMode === "ask" || newMode === "agent") {
+          agent.setMode(newMode as any);
+          console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`Switched mode to: ${newMode}`));
+        } else {
+          console.log(chalk.hex('#ff453a')('✕ error'));
+          console.log(chalk.dim("  Mode must be 'ask' or 'agent'"));
+        }
+      }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
       return;
     }
@@ -496,6 +527,7 @@ async function main() {
       console.log(chalk.white.bold("\n  Interactive Commands:"));
       console.log(chalk.gray(`    /model [name] — View active model or switch to [name]
     /key [api_key]— Set/save your Gemini API Key globally (hides the key from the LLM)
+    /mode [ask|agent] — Switch execution mode
     /mode [ask|agent] — Switch execution mode
     /clear        — Wipe conversation memory
     /status       — Show active model and memory usage

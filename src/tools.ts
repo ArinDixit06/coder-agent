@@ -4,6 +4,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { createRequire } from "module";
 import * as readline from "readline";
+import { fileURLToPath } from "url";
 
 const execAsync = promisify(exec);
 
@@ -27,22 +28,20 @@ function isPathSafe(filePath: string): boolean {
   }
 }
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const agentInstallDir = path.resolve(__dirname, "..");
+
 function isProtectedPath(filePath: string): boolean {
   const normalized = path.resolve(normalizeFilePath(filePath));
-  const relativePath = path.relative(process.cwd(), normalized);
   
-  const protectedPatterns = [
-    /src[\\/]memory\.ts$/i,
-    /src[\\/]agent\.ts$/i,
-    /src[\\/]tools\.ts$/i,
-    /src[\\/]index\.ts$/i,
-    /src[\\/]config\.ts$/i,
-    /tsconfig\.json$/i,
-    /package\.json$/i,
-    /package-lock\.json$/i,
-  ];
+  // Check if target file path resolves to a location inside the running agent's codebase directory
+  const isInsideAgentDir = !path.relative(agentInstallDir, normalized).startsWith("..");
+  
+  // Check if current running directory is different from the agent's codebase directory
+  const isRunningElsewhere = path.resolve(process.cwd()) !== agentInstallDir;
 
-  return protectedPatterns.some(pattern => pattern.test(relativePath));
+  return isInsideAgentDir && isRunningElsewhere;
 }
 
 async function askConfirmation(question: string): Promise<boolean> {

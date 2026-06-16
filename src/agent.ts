@@ -1015,12 +1015,6 @@ export class Agent {
   setMode(mode: "ask" | "agent") {
     this.mode = mode;
   }
-    this.apiKey = apiKey;
-    this.memory = new Memory();
-    this.model = model;
-    this.memoryScope = memoryScope;
-    this.confirmHandler = confirmHandler;
-  }
 
   clearMemory() {
     this.memory.clear();

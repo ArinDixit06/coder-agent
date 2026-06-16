@@ -691,7 +691,7 @@ async function callAPIWithRotationAndThrottling(
     if (elapsed < requiredDelay) {
       const waitMs = requiredDelay - elapsed;
       if (!silent) {
-        updateSpinner("thinking...");
+        updateSpinner(`thinking (cooling down ${Math.round(waitMs / 1000)}s for rate-limit)...`);
       }
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, waitMs);
@@ -710,6 +710,9 @@ async function callAPIWithRotationAndThrottling(
     lastRequestTimestamps[provider] = Date.now();
 
     try {
+      if (!silent) {
+        updateSpinner(`thinking (contacting API / ${actualModelName})...`);
+      }
       const endpoint = getProviderEndpoint(provider);
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
@@ -1358,6 +1361,7 @@ Implementation plan (todo checklist):`;
             }
           }
 
+          updateSpinner(`thinking (running tool ${name})...`);
           const result = await dispatchTool(name, args, this.confirmHandler, signal);
           lastToolName = name;
           

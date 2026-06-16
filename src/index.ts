@@ -248,6 +248,13 @@ async function main() {
           currentAbortController.abort();
         }
       }
+      const text = data.toString().trim().toLowerCase();
+      if (text === "/status") {
+        process.stdout.write('\r\x1b[K'); // clear spinner line
+        console.log(chalk.cyan(`\n📊 status · ${agent.memoryStatus()}\n`));
+      } else if (text === "/exit" || text === "/quit") {
+        process.exit(0);
+      }
     };
     process.stdin.on("data", tempSigintHandler);
     process.stdin.resume();

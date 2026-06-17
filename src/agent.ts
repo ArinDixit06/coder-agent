@@ -766,6 +766,10 @@ function ensureThoughtSignature(responseMessage: any) {
           sig = tc.function.thought_signature || tc.function.thoughtSignature;
           break;
         }
+        if (tc.extra_content && tc.extra_content.google && (tc.extra_content.google.thought_signature || tc.extra_content.google.thoughtSignature)) {
+          sig = tc.extra_content.google.thought_signature || tc.extra_content.google.thoughtSignature;
+          break;
+        }
       }
     }
   }
@@ -793,6 +797,14 @@ function ensureThoughtSignature(responseMessage: any) {
             tc.function.thought_signature = sig;
             tc.function.thoughtSignature = sig;
           }
+          if (!tc.extra_content) {
+            tc.extra_content = {};
+          }
+          if (!tc.extra_content.google) {
+            tc.extra_content.google = {};
+          }
+          tc.extra_content.google.thought_signature = sig;
+          tc.extra_content.google.thoughtSignature = sig;
         }
       }
     }

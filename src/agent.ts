@@ -753,28 +753,45 @@ const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
 function ensureThoughtSignature(responseMessage: any) {
   if (!responseMessage) return;
   
-  let sig = responseMessage.thought_signature;
+  let sig = responseMessage.thought_signature || responseMessage.thoughtSignature;
+  
   if (!sig && responseMessage.tool_calls) {
     for (const tc of responseMessage.tool_calls) {
-      if (tc && tc.thought_signature) {
-        sig = tc.thought_signature;
-        break;
+      if (tc) {
+        if (tc.thought_signature || tc.thoughtSignature) {
+          sig = tc.thought_signature || tc.thoughtSignature;
+          break;
+        }
+        if (tc.function && (tc.function.thought_signature || tc.function.thoughtSignature)) {
+          sig = tc.function.thought_signature || tc.function.thoughtSignature;
+          break;
+        }
       }
-      if (tc && tc.function && tc.function.thought_signature) {
-        sig = tc.function.thought_signature;
-        break;
+    }
+  }
+
+  if (!sig && responseMessage.reasoning_details && Array.isArray(responseMessage.reasoning_details)) {
+    for (const detail of responseMessage.reasoning_details) {
+      if (detail) {
+        if (detail.signature || detail.thought_signature || detail.thoughtSignature) {
+          sig = detail.signature || detail.thought_signature || detail.thoughtSignature;
+          break;
+        }
       }
     }
   }
 
   if (sig) {
     responseMessage.thought_signature = sig;
+    responseMessage.thoughtSignature = sig;
     if (responseMessage.tool_calls) {
       for (const tc of responseMessage.tool_calls) {
         if (tc) {
           tc.thought_signature = sig;
+          tc.thoughtSignature = sig;
           if (tc.function) {
             tc.function.thought_signature = sig;
+            tc.function.thoughtSignature = sig;
           }
         }
       }
@@ -897,7 +914,33 @@ async function callAPIWithRotationAndThrottling(
                 if (delta) {
                   for (const key of Object.keys(delta)) {
                     if (key !== "role" && key !== "content" && key !== "tool_calls") {
-                      extraMessageFields[key] = delta[key];
+                      if (key === "reasoning_content" || key === "reasoning" || key === "thought") {
+                        extraMessageFields[key] = (extraMessageFields[key] || "") + (delta[key] || "");
+                      } else if (key === "reasoning_details") {
+                        if (!extraMessageFields.reasoning_details) {
+                          extraMessageFields.reasoning_details = [];
+                        }
+                        const chunkDetails = delta.reasoning_details;
+                        if (Array.isArray(chunkDetails)) {
+                          for (const detail of chunkDetails) {
+                            const idx = detail.index ?? 0;
+                            if (!extraMessageFields.reasoning_details[idx]) {
+                              extraMessageFields.reasoning_details[idx] = { ...detail };
+                            } else {
+                              const existing = extraMessageFields.reasoning_details[idx];
+                              for (const dKey of Object.keys(detail)) {
+                                if (dKey === "text" || dKey === "summary" || dKey === "data") {
+                                  existing[dKey] = (existing[dKey] || "") + (detail[dKey] || "");
+                                } else if (dKey !== "index") {
+                                  existing[dKey] = detail[dKey];
+                                }
+                              }
+                            }
+                          }
+                        }
+                      } else {
+                        extraMessageFields[key] = delta[key];
+                      }
                     }
                   }
                 }

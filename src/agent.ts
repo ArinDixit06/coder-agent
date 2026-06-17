@@ -785,6 +785,10 @@ function ensureThoughtSignature(responseMessage: any) {
     }
   }
 
+  if (!sig && responseMessage.tool_calls && responseMessage.tool_calls.length > 0) {
+    sig = "skip_thought_signature_validator";
+  }
+
   if (sig) {
     responseMessage.thought_signature = sig;
     responseMessage.thoughtSignature = sig;

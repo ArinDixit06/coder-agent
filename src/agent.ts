@@ -898,7 +898,19 @@ async function callAPIWithRotationAndThrottling(
       
       if (!res.ok) {
         const errText = await res.text();
-        const err = new Error(`${provider.toUpperCase()} API error (${res.status}): ${errText}`);
+        let errMsg = `${provider.toUpperCase()} API error (${res.status}): ${errText}`;
+        try {
+          const parsed = JSON.parse(errText);
+          if (parsed.error && typeof parsed.error.message === "string") {
+            errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.error.message.trim()}`;
+          } else if (parsed.message && typeof parsed.message === "string") {
+            errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.message.trim()}`;
+          }
+        } catch {}
+        
+        // Clean and compact error message to a single line
+        const cleanMsg = errMsg.replace(/\r?\n/g, " ");
+        const err = new Error(cleanMsg);
         (err as any).status = res.status;
         throw err;
       }

@@ -422,25 +422,6 @@ async function main() {
       return;
     }
 
-    if (trimmed.startsWith("/mode")) {
-      const parts = trimmed.split(/\s+/);
-      if (parts.length === 1) {
-        console.log(chalk.dim(`mode    `) + chalk.gray(agent.getMode()));
-        console.log(chalk.gray(`options `) + chalk.gray("ask · agent"));
-      } else {
-        const newMode = parts[1].toLowerCase();
-        if (newMode === "ask" || newMode === "agent") {
-          agent.setMode(newMode as any);
-          console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`Switched mode to: ${newMode}`));
-        } else {
-          console.log(chalk.hex('#ff453a')('✕ error'));
-          console.log(chalk.dim("  Mode must be 'ask' or 'agent'"));
-        }
-      }
-      if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
-      return;
-    }
-
     if (trimmed.startsWith("/model")) {
       const parts = trimmed.split(/\s+/);
       if (parts.length === 1) {
@@ -454,6 +435,25 @@ async function main() {
         } else {
           console.log(chalk.hex('#ff453a')('✕ error'));
           console.log(chalk.dim(`  Model must be one of: ${VALID_MODELS.join(" · ")} or prefixed with groq/, mistral/, openrouter/, nvidia/, github/`));
+        }
+      }
+      if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
+      return;
+    }
+
+    if (trimmed.startsWith("/mode")) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length === 1) {
+        console.log(chalk.dim(`mode    `) + chalk.gray(agent.getMode()));
+        console.log(chalk.gray(`options `) + chalk.gray("ask · agent"));
+      } else {
+        const newMode = parts[1].toLowerCase();
+        if (newMode === "ask" || newMode === "agent") {
+          agent.setMode(newMode as any);
+          console.log(chalk.hex('#30d158')('✓') + ' ' + chalk.gray(`Switched mode to: ${newMode}`));
+        } else {
+          console.log(chalk.hex('#ff453a')('✕ error'));
+          console.log(chalk.dim("  Mode must be 'ask' or 'agent'"));
         }
       }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }

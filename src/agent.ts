@@ -1550,11 +1550,13 @@ Do not declare the target or request complete until all tasks are finished and f
             } catch {}
 
             // Render tool execution card
-            const badge = getToolBadge(name);
-            const target = getToolTargetDescription(name, args);
-            const details = getToolDetailsDescription(name, args);
-            console.log(`  ${badge}  ${chalk.gray(target)}`);
-            console.log(chalk.dim(`  ${details}`));
+            if (name !== "list_directory") {
+              const badge = getToolBadge(name);
+              const target = getToolTargetDescription(name, args);
+              const details = getToolDetailsDescription(name, args);
+              console.log(`  ${badge}  ${chalk.gray(target)}`);
+              console.log(chalk.dim(`  ${details}`));
+            }
 
             // Track created or modified files
             if (name === "write_file" || name === "patch_file") {
@@ -1574,20 +1576,22 @@ Do not declare the target or request complete until all tasks are finished and f
             }
 
             // Generate outcome result status line
-            const isError = result.startsWith("ERROR:") || (name === "run_shell" && /EXIT (?!0)\d+/.test(result));
-            if (isError) {
-              let errMsg = result.startsWith("ERROR:") ? result.slice(6).trim() : result;
-              if (name === "run_shell") {
-                const match = result.match(/EXIT (\d+)/);
-                errMsg = `command failed with exit code ${match ? match[1] : "?"}`;
+            if (name !== "list_directory") {
+              const isError = result.startsWith("ERROR:") || (name === "run_shell" && /EXIT (?!0)\d+/.test(result));
+              if (isError) {
+                let errMsg = result.startsWith("ERROR:") ? result.slice(6).trim() : result;
+                if (name === "run_shell") {
+                  const match = result.match(/EXIT (\d+)/);
+                  errMsg = `command failed with exit code ${match ? match[1] : "?"}`;
+                }
+                statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(errMsg)}`);
+              } else {
+                statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
               }
-              statusLines.push(`${chalk.hex('#ff453a')('✕')} ${chalk.gray(errMsg)}`);
-            } else {
-              statusLines.push(`${chalk.hex('#30d158')('✓')} ${chalk.gray(getToolSuccessSummary(name, args, result))}`);
-            }
 
-            if (result.length > 60000) {
-              statusLines.push(`${chalk.hex('#ff9f0a')('⚠')} ${chalk.gray("output truncated to save token context")}`);
+              if (result.length > 60000) {
+                statusLines.push(`${chalk.hex('#ff9f0a')('⚠')} ${chalk.gray("output truncated to save token context")}`);
+              }
             }
 
             // Truncate result if it is extremely large to prevent context/token overflow
@@ -1609,9 +1613,11 @@ Do not declare the target or request complete until all tasks are finished and f
           }
 
           // Stream results status lines
-          console.log("");
-          for (const line of statusLines) {
-            console.log(line);
+          if (statusLines.length > 0) {
+            console.log("");
+            for (const line of statusLines) {
+              console.log(line);
+            }
           }
 
           // Loop detection & intervention

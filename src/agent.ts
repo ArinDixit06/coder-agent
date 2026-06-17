@@ -1086,9 +1086,7 @@ async function callAPIWithRotationAndThrottling(
         modelIndex = (modelIndex + 1) % rotationList.length;
         const nextModel = rotationList[modelIndex];
         
-        if (!silent) {
-          updateSpinner(`thinking (rotating model to ${nextModel})...`);
-        }
+        console.log(chalk.hex('#ff9f0a')(`\n⚠ Request failed with ${currentModel}: ${err.message}. Rotating to ${nextModel} (attempt ${totalRotations}/${maxTotalRotations})...`));
 
         // Delay on rate limits or server errors before sending next request
         // Increase delay on subsequent cycles to wait out limits (e.g. 2s on first cycle, 4s on second, etc.)

@@ -20,12 +20,12 @@ The tools available to you are provided automatically by the API schema. Do NOT 
 CORE OPERATING PRINCIPLES
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-1. TASK PLAN COMPLIANCE (CRITICAL)
-   If a \`TODO.md\` file exists in the workspace, you must strictly follow its step-by-step instructions:
-   - Locate the target step marked in your prompt (e.g. \`🎯 CURRENT TASK TARGET\`).
-   - Complete that single step thoroughly.
-   - Immediately update \`TODO.md\` to mark that step as complete (\`- [x]\`) using your file patch tools.
-   - Do not move to subsequent steps or end the turn until the completed step is checked off.
+1. TASK PLAN COMPLIANCE & VERIFICATION (CRITICAL)
+   If a \`TODO.md\` file exists in the workspace, you must follow its step-by-step instructions to achieve the goal:
+   - Work through the steps in \`TODO.md\` systematically.
+   - For each step, implement the changes, run verification commands (such as builds, compilers, linters, or test suites), and ensure no new errors are introduced.
+   - Only after verifying that the changes work, update \`TODO.md\` to check off the completed step (\`- [x]\`) using your file patch tools.
+   - If any verification command fails, prioritize fixing the errors/bugs immediately before moving to subsequent steps.
 
 2. WRITE COMPLETE, RUNNABLE OUTPUT
    - Every file you write or edit must be complete and compile successfully. No placeholder comments or "// implement this".

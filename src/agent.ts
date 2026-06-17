@@ -1371,62 +1371,30 @@ Implementation plan (todo checklist):`;
 
       }
 
+      if (this.mode === "agent") {
+        try {
+          const todoPath = path.join(process.cwd(), "TODO.md");
+          const todoContent = await fs.readFile(todoPath, "utf-8");
+          const uncheckedSteps: string[] = [];
+          const lines = todoContent.split(/\r?\n/);
+          for (const line of lines) {
+            if (line.trim().startsWith("- [ ]")) {
+              uncheckedSteps.push(line.replace("- [ ]", "").trim());
+            }
+          }
+          if (uncheckedSteps.length > 0) {
+            enrichedPrompt += `\n\n🎯 Current Plan Status: There are ${uncheckedSteps.length} unchecked tasks in TODO.md:\n` +
+              uncheckedSteps.map(s => `- [ ] ${s}`).join("\n") +
+              `\n\nPlease work through these tasks systematically. For each task:
+1. Implement the changes needed.
+2. Run verification commands (such as compile/test/lint) to ensure it works.
+3. Once (and only once) verification passes, check it off in TODO.md (- [x]) using your file patch tools.
+Do not declare the target or request complete until all tasks are finished and fully verified.`;
+          }
+        } catch {}
+      }
+
       this.memory.add({ role: "user", content: enrichedPrompt });
-
-      let outerLoopCount = 0;
-      let lastCompletedStep = "";
-
-      while (true) {
-        outerLoopCount++;
-        let nextStep = "";
-
-        if (this.mode === "agent") {
-          try {
-            const todoPath = path.join(process.cwd(), "TODO.md");
-            const todoContent = await fs.readFile(todoPath, "utf-8");
-            const lines = todoContent.split(/\r?\n/);
-            for (const line of lines) {
-              if (line.trim().startsWith("- [ ]")) {
-                nextStep = line.replace("- [ ]", "").trim();
-                break;
-              }
-            }
-          } catch {}
-        }
-
-        if (this.mode === "agent") {
-          if (nextStep) {
-            if (nextStep === lastCompletedStep) {
-              console.log(chalk.hex('#ff9f0a')(`\n⚠ Step "${nextStep}" was not checked off. Stopping sequential execution to ask for guidance.\n`));
-              break;
-            }
-
-            if (lastCompletedStep) {
-              console.log(chalk.bold.cyan(`\n🎯 Completed: "${lastCompletedStep}" -> Moving to next step: "${nextStep}"\n`));
-              this.memory.add({
-                role: "user",
-                content: `🎯 CURRENT TASK TARGET: "${nextStep}"\nYou have completed the previous step. Now focus EXCLUSIVELY on completing this next target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`
-              });
-            } else {
-              this.memory.add({
-                role: "user",
-                content: `🎯 CURRENT TASK TARGET: "${nextStep}"\nYou must focus EXCLUSIVELY on completing this single target step. Do not write code or edit files for subsequent steps. Once finished, check off this step in TODO.md and stop.`
-              });
-            }
-            lastCompletedStep = nextStep;
-          } else {
-            if (outerLoopCount > 1) {
-              if (lastCompletedStep) {
-                console.log(chalk.bold.green(`\n✓ All tasks in TODO.md have been completed!\n`));
-              }
-              break;
-            }
-          }
-        } else {
-          if (outerLoopCount > 1) {
-            break;
-          }
-        }
 
         let iterations = 0;
         const MAX_ITERATIONS = 12;
@@ -1690,7 +1658,6 @@ Please start fresh with the knowledge of what was already attempted above. Re-ev
           console.log(chalk.hex('#ff453a')('✕ error'));
           console.log(chalk.dim('  Max tool iterations reached.'));
         }
-      }
 
       // Auto-update persistent memory (awaited to guarantee write completion before exiting)
       try {

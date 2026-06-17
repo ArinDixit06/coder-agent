@@ -1,0 +1,24 @@
+• File Discovery: The function recursively scans the project directory to find code files
+  matching common extensions ( .ts ,  .tsx ,  .js ,  .jsx ,  .py ,  .go ,  .rs ,  .java ,  .cpp ,  .
+  h ,  .cs ), capped at a maximum of 25 files to keep context size manageable.
+  • Symbol Extraction (Regex-based parsing): It reads the first 1000 lines of each file and uses
+  pattern matching to extract key code structural elements based on the file type:
+      • JavaScript / TypeScript: Extract classes, interfaces, type definitions, exported functions,
+      and class methods.
+      • Python: Extract class definitions and function/method definitions ( def ).
+      • Go: Extract function signatures ( func ) and struct/interface type declarations.
+  • Map Compilation: It structures these elements into an indented outline showing file
+  relationships and symbols (up to 40 symbols per file) and appends this outline to the system
+  context.
+  ──────
+  ### 2. Why It Is Critical for the Agent
+
+  • Token/Context Efficiency: Rather than loading the full contents of every file in your project
+  into the model's memory (which would quickly exhaust token limits and increase costs), it
+  provides a high-level summary.
+  • Smart navigation: By seeing the class names, methods, and function signatures listed in the
+  system context, the agent immediately knows which file to read or patch to perform its task (e.g.,
+  seeing that  ensureThoughtSignature()  is in  src/agent.ts  and  getProviderApiKey()  is in     
+  src/config.ts ).
+  • Zero-Shot Project Context: It gives the agent a structural understanding of the codebase right
+  from the very first prompt, allowing it to pair program effectively from turn one.

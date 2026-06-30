@@ -543,6 +543,31 @@ function pruneMessages(messages: Message[], maxMessages: number): Message[] {
   return [systemPrompt, ...prunedHistory];
 }
 
+async function loadWorkspaceSkillsPrompt(): Promise<string> {
+  const cwd = process.cwd();
+  const searchDirs = [
+    path.join(cwd, ".coder", "skills"),
+    path.join(cwd, ".agents", "skills")
+  ];
+  let promptText = "";
+
+  for (const baseDir of searchDirs) {
+    try {
+      const skills = await fs.readdir(baseDir, { withFileTypes: true });
+      for (const skill of skills) {
+        if (skill.isDirectory()) {
+          const skillMdPath = path.join(baseDir, skill.name, "SKILL.md");
+          try {
+            const skillContent = await fs.readFile(skillMdPath, "utf-8");
+            promptText += `\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nACTIVE CUSTOM SKILL: ${skill.name.toUpperCase()}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n${skillContent}\n`;
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  return promptText;
+}
+
 export class Memory {
   private messages: Message[] = [];
   private maxMessages: number;
@@ -562,7 +587,8 @@ export class Memory {
 
     const memoryPrompt = await loadAgentMemoryPrompt(agentType, scope);
     const workspaceContext = await getWorkspaceContext();
-    this.messages[0].content = `${SYSTEM_PROMPT}\n\n${workspaceContext}\n\n${memoryPrompt}`;
+    const skillsPrompt = await loadWorkspaceSkillsPrompt();
+    this.messages[0].content = `${SYSTEM_PROMPT}\n\n${workspaceContext}\n\n${memoryPrompt}${skillsPrompt}`;
     this.initialized = true;
   }
 

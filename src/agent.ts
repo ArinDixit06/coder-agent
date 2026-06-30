@@ -269,6 +269,7 @@ function getToolBadge(name: string): string {
   const blue = chalk.hex('#0a84ff');
   const amber = chalk.hex('#ff9f0a');
   const green = chalk.hex('#30d158');
+  const purple = chalk.hex('#bf5af2');
   
   switch (name) {
     case "read_file":
@@ -285,6 +286,8 @@ function getToolBadge(name: string): string {
     case "search_grep":
     case "web_search":
       return blue("[search]");
+    case "ui_ux_ultra_pro_max":
+      return purple("[design]");
     default:
       return blue("[tool]  ");
   }
@@ -308,6 +311,8 @@ function getToolTargetDescription(name: string, args: any): string {
       return `grep: "${args.query}"`;
     case "web_search":
       return `search: "${args.query}"`;
+    case "ui_ux_ultra_pro_max":
+      return args.description || "unknown design";
     default:
       return JSON.stringify(args);
   }
@@ -335,6 +340,8 @@ function getToolDetailsDescription(name: string, args: any): string {
       return args.is_regex ? "regex search" : "literal search";
     case "web_search":
       return "DuckDuckGo search";
+    case "ui_ux_ultra_pro_max":
+      return `output: ${args.output_path || "ui-preview.html"}`;
     default:
       return "";
   }
@@ -365,6 +372,8 @@ function getToolSuccessSummary(name: string, args: any, result: string): string 
       return `found ${occurrenceCount} occurrences`;
     case "web_search":
       return `retrieved search results for "${args.query}"`;
+    case "ui_ux_ultra_pro_max":
+      return `created UI design for: ${args.description}`;
     default:
       return "completed successfully";
   }
@@ -433,6 +442,8 @@ function getLoopCheckKey(toolCalls: any[]): string {
       case "search_grep":
         const qGrep = (args.query || "").toLowerCase().trim().replace(/\s+/g, " ");
         return `search_grep:${qGrep}`;
+      case "ui_ux_ultra_pro_max":
+        return `ui_ux_ultra_pro_max:${(args.description || "").toLowerCase().trim()}`;
       default:
         return `${name}:${JSON.stringify(args)}`;
     }

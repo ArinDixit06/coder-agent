@@ -5,6 +5,7 @@ import * as path from "path";
 import { createRequire } from "module";
 import * as readline from "readline";
 import { fileURLToPath } from "url";
+import { getProviderApiKey } from "./config.js";
 
 const execAsync = promisify(exec);
 
@@ -234,6 +235,22 @@ export const TOOL_DEFINITIONS = [
           file_path: { type: "string", description: "Absolute or relative path to the file" }
         },
         required: ["file_path"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "ui_ux_ultra_pro_max",
+      description: "Generate an ultra-premium, modern, and highly interactive UI/UX design (HTML/CSS/JS page) based on a description, save it to disk, and preview it in the web browser.",
+      parameters: {
+        type: "object",
+        properties: {
+          description: { type: "string", description: "Detailed description of the UI/UX design (e.g. login screen, dashboard, landing page)" },
+          output_path: { type: "string", description: "Path where the generated HTML page should be saved (default: ui-preview.html)" },
+          open_browser: { type: "boolean", description: "Whether to automatically open the page in the user's web browser (default: true)" }
+        },
+        required: ["description"]
       }
     }
   }
@@ -738,6 +755,543 @@ export async function find_symbols({ file_path }: { file_path: string }): Promis
   }
 }
 
+function escapeHtml(unsafe: string): string {
+  return unsafe
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function getFallbackHtmlTemplate(description: string): string {
+  const escaped = escapeHtml(description);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UI/UX Ultra Pro Max Preview</title>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    :root {
+      --bg-dark: #09090b;
+      --card-bg: rgba(22, 22, 29, 0.7);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --primary: #ff3b30;
+      --primary-glow: rgba(255, 59, 48, 0.15);
+      --text: #f4f4f5;
+      --text-muted: #a1a1aa;
+      --font: 'Plus Jakarta Sans', 'Inter', -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-dark);
+      color: var(--text);
+      font-family: var(--font);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow-x: hidden;
+      background-image: 
+        radial-gradient(circle at 10% 20%, rgba(255, 59, 48, 0.05) 0%, transparent 40%),
+        radial-gradient(circle at 90% 80%, rgba(10, 132, 255, 0.05) 0%, transparent 40%);
+    }
+
+    .container {
+      width: 90%;
+      max-width: 1000px;
+      padding: 40px 20px;
+      text-align: center;
+    }
+
+    .header {
+      margin-bottom: 50px;
+      animation: fadeInDown 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: linear-gradient(135deg, rgba(255, 59, 48, 0.1), rgba(10, 132, 255, 0.1));
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 6px 16px;
+      border-radius: 100px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #ff9f0a;
+      margin-bottom: 20px;
+      letter-spacing: 0.5px;
+      backdrop-filter: blur(10px);
+    }
+
+    h1 {
+      font-size: clamp(2rem, 5vw, 3.5rem);
+      font-weight: 800;
+      line-height: 1.1;
+      background: linear-gradient(135deg, #ffffff 30%, #a1a1aa 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 16px;
+    }
+
+    .subtitle {
+      color: var(--text-muted);
+      font-size: clamp(1rem, 2vw, 1.25rem);
+      max-width: 600px;
+      margin: 0 auto;
+      line-height: 1.6;
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      padding: 40px;
+      backdrop-filter: blur(20px);
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      text-align: left;
+      margin-bottom: 40px;
+      animation: fadeInUp 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.2s both;
+    }
+
+    .card-title {
+      font-size: 20px;
+      font-weight: 700;
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #ffffff;
+    }
+
+    .prompt-box {
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: 12px;
+      padding: 18px 24px;
+      font-family: monospace;
+      color: #30d158;
+      font-size: 15px;
+      line-height: 1.5;
+      margin-bottom: 30px;
+      word-break: break-word;
+    }
+
+    .theme-selector {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin-bottom: 30px;
+    }
+
+    .theme-btn {
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 16px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: all 0.3s ease;
+      color: var(--text-muted);
+    }
+
+    .theme-btn:hover {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.2);
+      transform: translateY(-2px);
+    }
+
+    .theme-btn.active {
+      background: var(--primary-glow);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .theme-name {
+      font-weight: 600;
+      font-size: 15px;
+    }
+
+    .color-dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+    }
+
+    .preview-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .btn {
+      flex: 1;
+      min-width: 150px;
+      padding: 16px 28px;
+      border-radius: 14px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: all 0.3s ease;
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border: none;
+      color: #ffffff;
+      box-shadow: 0 4px 15px var(--primary-glow);
+    }
+
+    .btn-primary:hover {
+      opacity: 0.9;
+      transform: scale(1.02);
+    }
+
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--text);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+
+    .live-demo {
+      background: rgba(0, 0, 0, 0.2);
+      border: 1px solid var(--card-border);
+      border-radius: 20px;
+      padding: 30px;
+      margin-top: 30px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .demo-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 16px;
+      background: rgba(255, 255, 255, 0.02);
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.04);
+    }
+
+    .demo-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .demo-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--primary);
+    }
+
+    .demo-title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+
+    .demo-val {
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+
+    @keyframes fadeInDown {
+      from { opacity: 0; transform: translateY(-20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    footer {
+      color: var(--text-muted);
+      font-size: 13px;
+      margin-top: 20px;
+      animation: fadeInUp 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.4s both;
+    }
+  </style>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="badge"><i data-lucide="sparkles"></i> UI/UX Ultra Pro Max</div>
+      <h1>Interactive Mockup Sandbox</h1>
+      <p class="subtitle">A stunning UI design preview constructed from your prompt. Toggle presets and preview premium aesthetics below.</p>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <i data-lucide="terminal"></i>
+        <span>Active Prompt Description</span>
+      </div>
+      <div class="prompt-box">${escaped}</div>
+
+      <div class="card-title">
+        <i data-lucide="palette"></i>
+        <span>Dynamic Color Theme Presets</span>
+      </div>
+      <div class="theme-selector">
+        <div class="theme-btn active" onclick="setTheme('red', '#ff3b30', 'rgba(255, 59, 48, 0.15)')">
+          <span class="theme-name">Sunset Crimson</span>
+          <div class="color-dots">
+            <span class="dot" style="background-color: #ff3b30"></span>
+            <span class="dot" style="background-color: #ff9f0a"></span>
+          </div>
+        </div>
+        <div class="theme-btn" onclick="setTheme('blue', '#0a84ff', 'rgba(10, 132, 255, 0.15)')">
+          <span class="theme-name">Electric Cyan</span>
+          <div class="color-dots">
+            <span class="dot" style="background-color: #0a84ff"></span>
+            <span class="dot" style="background-color: #30d158"></span>
+          </div>
+        </div>
+        <div class="theme-btn" onclick="setTheme('purple', '#bf5af2', 'rgba(191, 90, 242, 0.15)')">
+          <span class="theme-name">Cyber Lavender</span>
+          <div class="color-dots">
+            <span class="dot" style="background-color: #bf5af2"></span>
+            <span class="dot" style="background-color: #ff375f"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-title">
+        <i data-lucide="activity"></i>
+        <span>Interactive Components Simulation</span>
+      </div>
+      <div class="live-demo">
+        <div class="demo-item">
+          <div class="demo-info">
+            <div class="demo-icon"><i data-lucide="gauge"></i></div>
+            <span class="demo-title">Active Render System</span>
+          </div>
+          <span class="demo-val">Ultra Pro Max Core v2.0</span>
+        </div>
+        <div class="demo-item">
+          <div class="demo-info">
+            <div class="demo-icon"><i data-lucide="layers"></i></div>
+            <span class="demo-title">Glassmorphism Blur Strength</span>
+          </div>
+          <span class="demo-val">20px (Gaussian)</span>
+        </div>
+        <div class="demo-item">
+          <div class="demo-info">
+            <div class="demo-icon"><i data-lucide="zap"></i></div>
+            <span class="demo-title">Response Latency</span>
+          </div>
+          <span class="demo-val">Blazing Fast (Local)</span>
+        </div>
+      </div>
+
+      <div style="margin-top: 30px;" class="preview-actions">
+        <button class="btn btn-primary" onclick="triggerAnimation()"><i data-lucide="refresh-cw"></i> Animate Interface</button>
+        <button class="btn btn-secondary" onclick="alert('Ready to customize further! Edit this file directly to add content.')"><i data-lucide="sliders"></i> Customize Layout</button>
+      </div>
+    </div>
+
+    <footer>Designed via Coder UI/UX Ultra Pro Max engine • Powered by Gemini</footer>
+  </div>
+
+  <script>
+    lucide.createIcons();
+
+    function setTheme(name, primaryColor, glowColor) {
+      document.documentElement.style.setProperty('--primary', primaryColor);
+      document.documentElement.style.setProperty('--primary-glow', glowColor);
+      
+      // Update active class
+      document.querySelectorAll('.theme-btn').forEach(btn => {
+        btn.classList.remove('active');
+      });
+      event.currentTarget.classList.add('active');
+    }
+
+    function triggerAnimation() {
+      const card = document.querySelector('.card');
+      card.style.animation = 'none';
+      card.offsetHeight; // trigger reflow
+      card.style.animation = 'fadeInUp 0.8s cubic-bezier(0.16, 1, 0.3, 1)';
+    }
+  </script>
+</body>
+</html>`;
+}
+
+export async function ui_ux_ultra_pro_max({
+  description,
+  output_path = "ui-preview.html",
+  open_browser = true
+}: {
+  description: string;
+  output_path?: string;
+  open_browser?: boolean;
+}): Promise<string> {
+  try {
+    if (!isPathSafe(output_path)) {
+      return `ERROR: Access to files outside the project workspace is denied for security reasons.`;
+    }
+    if (isProtectedPath(output_path)) {
+      return `ERROR: Modification of agent system files is strictly forbidden for security reasons.`;
+    }
+    const targetPath = normalizeFilePath(output_path);
+
+    // Load/Download UI/UX Pro Max skill rules from the web repository
+    const skillPath = path.join(process.cwd(), ".coder", "skills", "ui-ux-pro-max", "SKILL.md");
+    let uiUxProMaxRules = "";
+    let downloadSuccess = false;
+
+    try {
+      try {
+        uiUxProMaxRules = await fs.readFile(skillPath, "utf-8");
+      } catch {
+        const skillUrl = "https://raw.githubusercontent.com/nextlevelbuilder/ui-ux-pro-max-skill/main/.claude/skills/ui-ux-pro-max/SKILL.md";
+        const response = await fetchWithTimeout(skillUrl, {}, 10000);
+        if (response.ok) {
+          uiUxProMaxRules = await response.text();
+          await fs.mkdir(path.dirname(skillPath), { recursive: true });
+          await fs.writeFile(skillPath, uiUxProMaxRules, "utf-8");
+          downloadSuccess = true;
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[ui_ux_ultra_pro_max] Failed to load/download UI/UX Pro Max skill rules: ${err.message}`);
+    }
+
+    // Get API key for generation
+    const geminiKey = await getProviderApiKey("gemini");
+    let htmlContent = "";
+
+    if (geminiKey) {
+      const designRulesPrompt = uiUxProMaxRules 
+        ? `Follow these UI/UX Pro Max guidelines:\n${uiUxProMaxRules}`
+        : `Design Guidelines to follow:
+1. Visual Polish: Use rich, modern aesthetics (such as glassmorphism, dark/light modes, premium color palettes like HSL tailored variables, vibrant accents, subtle shadows, and soft gradients).
+2. Typography: Import and use premium Google Fonts (e.g., Inter, Outfit, Plus Jakarta Sans, Syne, or Cabinet Grotesk). Avoid browser defaults.
+3. Micro-interactions: Include rich hover effects, smooth CSS transitions, interactive components (such as working tabs, accordions, modals, cards, sliders, or a dark/light mode toggle).
+4. Content completeness: Fill all text and images with high-quality, realistic mockup content (using beautiful CSS illustrations, SVG icons via Lucide CDN: <script src="https://unpkg.com/lucide@latest"></script>, or Unsplash image URLs). Absolutely no Lorem Ipsum or empty sections.
+5. Responsiveness: Fully mobile, desktop, and tablet responsive grid layouts.`;
+
+      const systemPrompt = `You are a world-class UI/UX designer and frontend engineer.
+Your task is to generate a single-file premium UI/UX design (HTML with embedded CSS & JS).
+
+${designRulesPrompt}
+
+Output format:
+Return ONLY the raw HTML code. Do NOT wrap the output in markdown code blocks like \`\`\`html. Start directly with <!DOCTYPE html> and end with </html>. Make it highly impressive.`;
+
+      const requestBody = {
+        model: "gemini-2.5-flash",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: `Create this UI/UX design: ${description}` }
+        ],
+        temperature: 0.7
+      };
+
+      try {
+        const response = await fetchWithTimeout(
+          "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${geminiKey}`
+            },
+            body: JSON.stringify(requestBody)
+          },
+          30000
+        );
+
+        if (response.ok) {
+          const data = await response.json() as any;
+          let text = data.choices?.[0]?.message?.content || "";
+          
+          if (text.includes("```html")) {
+            text = text.split("```html")[1].split("```")[0];
+          } else if (text.includes("```")) {
+            text = text.split("```")[1].split("```")[0];
+          }
+          htmlContent = text.trim();
+        } else {
+          console.warn(`[ui_ux_ultra_pro_max] API status failed: ${response.status}`);
+        }
+      } catch (err: any) {
+        console.warn(`[ui_ux_ultra_pro_max] API call failed, using fallback template. Error: ${err.message}`);
+      }
+    }
+
+    if (!htmlContent) {
+      htmlContent = getFallbackHtmlTemplate(description);
+    }
+
+    // Write file
+    await fs.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.writeFile(targetPath, htmlContent, "utf-8");
+
+    let browserMsg = "";
+    if (open_browser) {
+      try {
+        const absoluteOutputPath = path.resolve(targetPath);
+        let openCommand = "";
+        if (process.platform === "win32") {
+          openCommand = `start "" "${absoluteOutputPath}"`;
+        } else if (process.platform === "darwin") {
+          openCommand = `open "${absoluteOutputPath}"`;
+        } else {
+          openCommand = `xdg-open "${absoluteOutputPath}"`;
+        }
+        await execAsync(openCommand);
+        browserMsg = ` and opened it in your web browser`;
+      } catch (err: any) {
+        browserMsg = `, but failed to auto-open the browser (${err.message})`;
+      }
+    }
+
+    const skillStatus = downloadSuccess 
+      ? ` (Note: The UI/UX Pro Max skill was downloaded to .coder/skills/ and registered to agent memory)` 
+      : "";
+
+    return `✓ Successfully designed and saved an Ultra Pro Max UI to ${targetPath}${browserMsg}.${skillStatus}`;
+  } catch (e: any) {
+    return `ERROR: ${e.message}`;
+  }
+}
+
 // ─── Dispatcher ──────────────────────────────────────────────────────────────
 
 export async function dispatchTool(
@@ -757,6 +1311,7 @@ export async function dispatchTool(
     case "search_grep":    return search_grep(args as any);
     case "patch_file":     return patch_file(args as any);
     case "find_symbols":    return find_symbols(args as any);
+    case "ui_ux_ultra_pro_max": return ui_ux_ultra_pro_max(args as any);
     default:               return `Unknown tool: ${name}`;
   }
 }

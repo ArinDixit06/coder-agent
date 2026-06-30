@@ -14,6 +14,7 @@ A powerful, zero-dependency, cross-platform CLI coding agent powered by **Google
   - `list_directory` / `find_files` — Recursive structure traversal.
   - `run_shell` — Direct command execution in Windows, macOS, or Linux terminals.
   - `web_search` — DuckDuckGo instant answers for documentation retrieval.
+  - `ui_ux_ultra_pro_max` — Generates ultra-premium interactive UI/UX mockups/pages and previews them instantly in the browser.
 - **Context Persistence**: Local JSON-based persistent configuration stored in `~/.coder-config.json` for key management and default model settings.
 - **Interactive REPL & Single-Shot Modes**:
   - Start the interactive shell with `coder-agent`.

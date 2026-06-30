@@ -357,7 +357,7 @@ async function main() {
   } else if (showWelcomeCommands) {
     console.log(chalk.white.bold("  💡 Get started with interactive slash commands:"));
     console.log(`    ${chalk.hex('#0a84ff')('/model')} ${chalk.gray('[name]')} — View active model or switch to [name]`);
-    console.log(`    ${chalk.hex('#0a84ff')('/uiux')}  ${chalk.gray('<prompt>')} — Design and preview UI/UX page instantly`);
+    console.log(`    ${chalk.hex('#0a84ff')('/uiux')}  ${chalk.gray('[file.html] <prompt>')} — Design or redesign UI/UX page instantly`);
     console.log(`    ${chalk.hex('#0a84ff')('/clear')}        — Wipe conversation memory`);
     console.log(`    ${chalk.hex('#0a84ff')('/status')}       — Show active model and memory usage`);
     console.log(`    ${chalk.hex('#0a84ff')('/help')}         — Show help screen with configuration details`);
@@ -383,7 +383,7 @@ async function main() {
         console.log(chalk.dim("  Available Commands:"));
         console.log(`  ${chalk.hex('#0a84ff')('/model')} ${chalk.gray('[name]')} ${chalk.dim('— View active model or switch to [name]')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/key')}   ${chalk.gray('[provider] [api_key]')} ${chalk.dim('— Set/save API keys globally')}`);
-        console.log(`  ${chalk.hex('#0a84ff')('/uiux')}  ${chalk.gray('<prompt>')} ${chalk.dim('— Generate and preview UI design with UI/UX Pro Max')}`);
+        console.log(`  ${chalk.hex('#0a84ff')('/uiux')}  ${chalk.gray('[file.html] <prompt>')} ${chalk.dim('— Generate or redesign UI with UI/UX Pro Max')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/clear')}        ${chalk.dim('— Wipe conversation memory')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/mode')}         ${chalk.dim('— View or switch mode (ask/agent)')}`);
         console.log(`  ${chalk.hex('#0a84ff')('/status')}       ${chalk.dim('— Show active model and memory usage')}`);
@@ -507,22 +507,34 @@ async function main() {
     }
 
     if (trimmed.startsWith("/uiux")) {
-      const designPrompt = trimmed.slice(5).trim();
+      let designPrompt = trimmed.slice(5).trim();
       if (!designPrompt) {
         console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(' — Please specify a description for the UI design.'));
         console.log(chalk.dim('  Example: /uiux a glassmorphic dashboard in dark mode'));
+        console.log(chalk.dim('  Or specify a file to redesign: /uiux index.html improve the styling'));
       } else {
-        console.log(chalk.dim(`\n🎨 Initializing UI/UX Pro Max engine...\n`));
-        try {
-          const { ui_ux_ultra_pro_max } = await import("./tools.js");
-          const result = await ui_ux_ultra_pro_max({
-            description: designPrompt,
-            output_path: "ui-preview.html",
-            open_browser: true
-          });
-          console.log(`\n  ${chalk.hex('#30d158')(result)}\n`);
-        } catch (err: any) {
-          console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(` — ${err.message}`));
+        let outputPath = "ui-preview.html";
+        const firstWord = designPrompt.split(/\s+/)[0];
+        if (firstWord.endsWith(".html")) {
+          outputPath = firstWord;
+          designPrompt = designPrompt.slice(firstWord.length).trim();
+        }
+
+        if (!designPrompt) {
+          console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(' — Please specify a description/instructions for the UI design.'));
+        } else {
+          console.log(chalk.dim(`\n🎨 Initializing UI/UX Pro Max engine...\n`));
+          try {
+            const { ui_ux_ultra_pro_max } = await import("./tools.js");
+            const result = await ui_ux_ultra_pro_max({
+              description: designPrompt,
+              output_path: outputPath,
+              open_browser: true
+            });
+            console.log(`\n  ${chalk.hex('#30d158')(result)}\n`);
+          } catch (err: any) {
+            console.log(chalk.hex('#ff453a')('✕ error') + chalk.dim(` — ${err.message}`));
+          }
         }
       }
       if (!isRlClosed) { try { rl.resume(); rl.prompt(); } catch {} }
@@ -533,7 +545,7 @@ async function main() {
       console.log(chalk.white.bold("\n  Interactive Commands:"));
       console.log(chalk.gray(`    /model [name] — View active model or switch to [name]
     /key [api_key]— Set/save your Gemini API Key globally (hides the key from the LLM)
-    /uiux <prompt>— Design and preview UI/UX page instantly with UI/UX Pro Max
+    /uiux [file.html] <prompt>— Design or redesign UI/UX page instantly with UI/UX Pro Max
     /mode [ask|agent] — Switch execution mode
     /clear        — Wipe conversation memory
     /status       — Show active model and memory usage

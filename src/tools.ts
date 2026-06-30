@@ -1192,6 +1192,18 @@ export async function ui_ux_ultra_pro_max({
       console.warn(`[ui_ux_ultra_pro_max] Failed to load/download UI/UX Pro Max skill rules: ${err.message}`);
     }
 
+    // Read existing file if it exists to allow redesign/iteration
+    let existingHtml = "";
+    let isRedesign = false;
+    try {
+      existingHtml = await fs.readFile(targetPath, "utf-8");
+      if (existingHtml.trim().length > 0) {
+        isRedesign = true;
+      }
+    } catch {
+      // File doesn't exist, which is fine
+    }
+
     // Get API key for generation
     const geminiKey = await getProviderApiKey("gemini");
     let htmlContent = "";
@@ -1214,11 +1226,29 @@ ${designRulesPrompt}
 Output format:
 Return ONLY the raw HTML code. Do NOT wrap the output in markdown code blocks like \`\`\`html. Start directly with <!DOCTYPE html> and end with </html>. Make it highly impressive.`;
 
+      let userPrompt = "";
+      if (isRedesign) {
+        userPrompt = `We are updating an existing HTML file to redesign it or add new UI features.
+Here is the current HTML content of the file:
+\`\`\`html
+${existingHtml}
+\`\`\`
+
+Instruction for redesign/modification: ${description}
+
+CRITICAL REQUIREMENTS:
+1. Retain all of the existing functional logic, JavaScript scripts, event handlers, interactive elements, forms, input fields, and links from the original file unless explicitly asked to modify or replace them.
+2. Completely redesign, polish, and modernize the visual aesthetics (CSS styling, layouts, color scheme, typography, spacing, shadows, micro-animations, and hover states) following the UI/UX Pro Max design guidelines.
+3. Return the COMPLETE updated HTML code representing the entire redesigned file.`;
+      } else {
+        userPrompt = `Create this UI/UX design: ${description}`;
+      }
+
       const requestBody = {
         model: "gemini-2.5-flash",
         messages: [
           { role: "system", content: systemPrompt },
-          { role: "user", content: `Create this UI/UX design: ${description}` }
+          { role: "user", content: userPrompt }
         ],
         temperature: 0.7
       };
@@ -1234,7 +1264,7 @@ Return ONLY the raw HTML code. Do NOT wrap the output in markdown code blocks li
             },
             body: JSON.stringify(requestBody)
           },
-          30000
+          60000
         );
 
         if (response.ok) {

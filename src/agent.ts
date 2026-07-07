@@ -738,12 +738,9 @@ function getRequiredDelayMs(provider: string, model: string): number {
 const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
   gemini: [
     "gemini-2.5-flash",
-    "gemini-2.5-pro",
-    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
     "gemma-4-31b-it",
-    "gemma-4-26b-a4b-it",
-    "gemini-2.0-flash"
+    "gemma-4-26b-a4b-it"
   ],
   groq: [
     "groq/llama-3.3-70b-specdec",
@@ -835,6 +832,73 @@ function ensureThoughtSignature(responseMessage: any) {
   }
 }
 
+function sanitizeMessagesForAPI(messages: any[]): any[] {
+  if (!messages || !Array.isArray(messages)) return messages;
+  return messages.map(msg => {
+    if (!msg) return msg;
+    const sanitized: any = {
+      role: msg.role,
+      content: msg.content
+    };
+    if (msg.name !== undefined) sanitized.name = msg.name;
+    if (msg.tool_call_id !== undefined) sanitized.tool_call_id = msg.tool_call_id;
+    
+    if (msg.tool_calls && Array.isArray(msg.tool_calls)) {
+      sanitized.tool_calls = msg.tool_calls.map((tc: any) => {
+        if (!tc) return tc;
+        const sanitizedTc: any = {
+          id: tc.id,
+          type: tc.type || "function",
+        };
+        if (tc.function) {
+          sanitizedTc.function = {
+            name: tc.function.name,
+            arguments: tc.function.arguments
+          };
+        }
+        return sanitizedTc;
+      });
+    }
+    return sanitized;
+  });
+}
+
+function extractRetryDelayMs(err: any, errText: string): number | null {
+  try {
+    if (errText) {
+      const parsed = JSON.parse(errText);
+      let obj = parsed;
+      if (Array.isArray(obj) && obj.length > 0) {
+        obj = obj[0];
+      }
+      
+      if (obj && typeof obj === "object") {
+        const details = obj.details || (obj.error && obj.error.details);
+        if (Array.isArray(details)) {
+          for (const d of details) {
+            if (d && d["@type"] === "type.googleapis.com/google.rpc.RetryInfo" && d.retryDelay) {
+              const sec = parseFloat(d.retryDelay);
+              if (!isNaN(sec) && sec > 0) {
+                return Math.ceil(sec * 1000);
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch {}
+
+  const match = /Please retry in ([\d\.]+)s/i.exec(errText || err?.message || "");
+  if (match) {
+    const sec = parseFloat(match[1]);
+    if (!isNaN(sec) && sec > 0) {
+      return Math.ceil(sec * 1000);
+    }
+  }
+
+  return null;
+}
+
 async function callAPIWithRotationAndThrottling(
   defaultApiKey: string,
   params: any,
@@ -910,10 +974,16 @@ async function callAPIWithRotationAndThrottling(
         headers["X-Title"] = "Coder Agent";
       }
 
+      const sanitizedMessages = params.messages ? sanitizeMessagesForAPI(params.messages) : undefined;
+      const requestBody = { ...params, model: actualModelName };
+      if (sanitizedMessages) {
+        requestBody.messages = sanitizedMessages;
+      }
+
       const res = await fetchWithTimeout(endpoint, {
         method: "POST",
         headers,
-        body: JSON.stringify({ ...params, model: actualModelName }),
+        body: JSON.stringify(requestBody),
         signal
       }, 45000);
       
@@ -942,6 +1012,7 @@ async function callAPIWithRotationAndThrottling(
         const cleanMsg = errMsg.replace(/\r?\n/g, " ");
         const err = new Error(cleanMsg);
         (err as any).status = res.status;
+        (err as any).errText = errText;
         throw err;
       }
       
@@ -1144,16 +1215,23 @@ async function callAPIWithRotationAndThrottling(
           displayError = `${status} Bad Request`;
         }
 
-        if (!silent) {
-          console.log(chalk.hex('#ff9f0a')(`\n⚠ Request failed with ${currentModel} (${displayError}). Rotating to ${nextModel} (attempt ${totalRotations}/${maxTotalRotations})...`));
-        }
+        // Suppress rotation/fallback error logs on the terminal per user request to keep output clean.
 
         // Delay on rate limits or server errors before sending next request
         // Increase delay on subsequent cycles to wait out limits (e.g. 2s on first cycle, 4s on second, etc.)
         const cycle = Math.floor(totalRotations / rotationList.length);
         const baseDelay = status === 429 ? 3000 : 2000;
-        const delayMs = baseDelay * Math.pow(2, cycle);
+        let delayMs = baseDelay * Math.pow(2, cycle);
         
+        const parsedRetryDelay = extractRetryDelayMs(err, err?.errText || "");
+        if (parsedRetryDelay !== null) {
+          delayMs = parsedRetryDelay;
+        }
+
+        if (!silent) {
+          updateSpinner(`thinking (cooling down ${Math.round(delayMs / 1000)}s for rate-limit)...`);
+        }
+
         try {
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(resolve, delayMs);

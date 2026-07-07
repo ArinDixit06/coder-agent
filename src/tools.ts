@@ -87,9 +87,49 @@ async function askConfirmation(question: string): Promise<boolean> {
   });
 }
 
+// ─── Custom Tools Registry ───────────────────────────────────────────────────
+
+export interface CustomTool {
+  type: string;
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: "object";
+      properties: Record<string, any>;
+      required: string[];
+    };
+  };
+}
+
+export const CUSTOM_TOOLS: CustomTool[] = [];
+export const CUSTOM_TOOL_HANDLERS = new Map<string, (args: any, signal?: AbortSignal) => Promise<string>>();
+
+export function registerCustomTool(
+  definition: CustomTool,
+  handler: (args: any, signal?: AbortSignal) => Promise<string>
+) {
+  const name = definition.function.name;
+  CUSTOM_TOOL_HANDLERS.set(name, handler);
+
+  const customIdx = CUSTOM_TOOLS.findIndex(t => t.function.name === name);
+  if (customIdx !== -1) {
+    CUSTOM_TOOLS[customIdx] = definition;
+  } else {
+    CUSTOM_TOOLS.push(definition);
+  }
+
+  const defIdx = TOOL_DEFINITIONS.findIndex(t => t.function?.name === name);
+  if (defIdx !== -1) {
+    TOOL_DEFINITIONS[defIdx] = definition;
+  } else {
+    TOOL_DEFINITIONS.push(definition);
+  }
+}
+
 // ─── Tool Definitions (sent to Gemini) ───────────────────────────────────────
 
-export const TOOL_DEFINITIONS = [
+export const TOOL_DEFINITIONS: any[] = [
   {
     type: "function",
     function: {
@@ -241,8 +281,54 @@ export const TOOL_DEFINITIONS = [
   {
     type: "function",
     function: {
+      name: "generate_presentation",
+      description: "Generate a professional PowerPoint presentation (.pptx) file with custom content, slides, layout, and styling.",
+      parameters: {
+        type: "object",
+        properties: {
+          file_path: { type: "string", description: "Path where the generated .pptx file should be saved (e.g. presentation.pptx)" },
+          title: { type: "string", description: "Overall title of the presentation" },
+          theme: { 
+            type: "string", 
+            description: "Visual theme/style: 'modern_dark', 'corporate_blue', 'minimal_light', 'vibrant_creative'" 
+          },
+          slides: {
+            type: "array",
+            description: "List of slides to generate",
+            items: {
+              type: "object",
+              properties: {
+                title: { type: "string", description: "Slide title" },
+                layout: { 
+                  type: "string", 
+                  description: "Layout type: 'title_slide', 'bullets_only', 'two_columns', 'text_and_image', 'big_stat'" 
+                },
+                bullets: {
+                  type: "array",
+                  description: "Bullet points for the slide content",
+                  items: { type: "string" }
+                },
+                column_two_bullets: {
+                  type: "array",
+                  description: "Bullet points for the second column (if using two_columns layout)",
+                  items: { type: "string" }
+                },
+                speaker_notes: { type: "string", description: "Speaker notes / script for this slide" },
+                accent_text: { type: "string", description: "Highlight text, quote, or key stat/metric to showcase" }
+              },
+              required: ["title", "layout"]
+            }
+          }
+        },
+        required: ["file_path", "title", "slides"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
       name: "ui_ux_ultra_pro_max",
-      description: "Generate an ultra-premium, modern, and highly interactive UI/UX design (HTML/CSS/JS page) based on a description, save it to disk, and preview it in the web browser.",
+      description: "Generate a standalone, single-file interactive mockup or preview page (HTML/CSS/JS) to showcase design concepts. Do NOT use this tool if you need to redesign or edit an existing multi-file codebase or modify multiple component/source files directly; instead, explore the project files and use patch_file or write_file to edit existing component files.",
       parameters: {
         type: "object",
         properties: {
@@ -1152,6 +1238,347 @@ function getFallbackHtmlTemplate(description: string): string {
 </html>`;
 }
 
+export async function generate_presentation(args: {
+  file_path: string;
+  title: string;
+  theme?: "modern_dark" | "corporate_blue" | "minimal_light" | "vibrant_creative";
+  slides: Array<{
+    title: string;
+    layout: "title_slide" | "bullets_only" | "two_columns" | "text_and_image" | "big_stat";
+    bullets?: string[];
+    column_two_bullets?: string[];
+    speaker_notes?: string;
+    accent_text?: string;
+  }>;
+}): Promise<string> {
+  try {
+    const { file_path, title: presTitle, theme = "modern_dark", slides } = args;
+    if (!isPathSafe(file_path)) {
+      return `ERROR: Access to files outside the project workspace is denied for security reasons.`;
+    }
+    if (isProtectedPath(file_path)) {
+      return `ERROR: Modification of agent system files is strictly forbidden for security reasons.`;
+    }
+    const targetPath = normalizeFilePath(file_path);
+
+    const require = createRequire(import.meta.url);
+    const pptxgen = require("pptxgenjs");
+    const pres = new (pptxgen as any)();
+    pres.defineLayout({ name: "CUSTOM", width: 10, height: 5.625 });
+    pres.layout = "CUSTOM";
+
+    pres.title = presTitle;
+    pres.author = "Coder Agent";
+    pres.company = "Antigravity";
+
+    let colors = {
+      bg: "121214",
+      title: "FFFFFF",
+      text: "A1A1AA",
+      accent: "0A84FF",
+      accentBg: "1A1A24",
+      fontFace: "Helvetica"
+    };
+
+    if (theme === "corporate_blue") {
+      colors = {
+        bg: "F4F5F6",
+        title: "0A2540",
+        text: "425466",
+        accent: "635BFF",
+        accentBg: "EAE9FE",
+        fontFace: "Segoe UI"
+      };
+    } else if (theme === "minimal_light") {
+      colors = {
+        bg: "FFFFFF",
+        title: "1C1C1E",
+        text: "2C2C2E",
+        accent: "FF453A",
+        accentBg: "F2F2F7",
+        fontFace: "Calibri"
+      };
+    } else if (theme === "vibrant_creative") {
+      colors = {
+        bg: "2D0066",
+        title: "FFFFFF",
+        text: "F5EFFF",
+        accent: "00F5FF",
+        accentBg: "460B8A",
+        fontFace: "Arial"
+      };
+    }
+
+    for (let i = 0; i < slides.length; i++) {
+      const s = slides[i];
+      const slide = pres.addSlide();
+      slide.background = { color: colors.bg };
+
+      if (s.speaker_notes) {
+        slide.addNotes(s.speaker_notes);
+      }
+
+      slide.addText(`${i + 1} / ${slides.length}`, {
+        x: 9.0,
+        y: 5.1,
+        w: 0.8,
+        h: 0.3,
+        fontSize: 10,
+        color: colors.text,
+        align: "right",
+        fontFace: colors.fontFace
+      });
+
+      slide.addText(presTitle, {
+        x: 0.8,
+        y: 5.1,
+        w: 6.0,
+        h: 0.3,
+        fontSize: 10,
+        color: colors.text,
+        align: "left",
+        fontFace: colors.fontFace
+      });
+
+      if (s.layout === "title_slide") {
+        slide.addShape(pres.ShapeType.rect, {
+          x: 0,
+          y: 0,
+          w: 0.3,
+          h: 5.625,
+          fill: { color: colors.accent }
+        });
+
+        slide.addText(s.title, {
+          x: 1.0,
+          y: 1.8,
+          w: 8.0,
+          h: 1.2,
+          fontSize: 40,
+          bold: true,
+          color: colors.title,
+          fontFace: colors.fontFace,
+          align: "left"
+        });
+
+        if (s.accent_text) {
+          slide.addText(s.accent_text, {
+            x: 1.0,
+            y: 3.1,
+            w: 8.0,
+            h: 0.8,
+            fontSize: 20,
+            color: colors.accent,
+            fontFace: colors.fontFace,
+            align: "left"
+          });
+        }
+
+        if (s.bullets && s.bullets.length > 0) {
+          const bulletList = s.bullets.map(b => ({
+            text: b,
+            options: { fontSize: 14, color: colors.text, fontFace: colors.fontFace }
+          }));
+          slide.addText(bulletList, {
+            x: 1.0,
+            y: 3.9,
+            w: 8.0,
+            h: 1.0,
+            lineSpacing: 20
+          });
+        }
+      } 
+      else if (s.layout === "bullets_only") {
+        slide.addText(s.title, {
+          x: 0.8,
+          y: 0.5,
+          w: 8.4,
+          h: 0.8,
+          fontSize: 28,
+          bold: true,
+          color: colors.title,
+          fontFace: colors.fontFace
+        });
+
+        slide.addShape(pres.ShapeType.rect, {
+          x: 0.8,
+          y: 1.25,
+          w: 1.5,
+          h: 0.04,
+          fill: { color: colors.accent }
+        });
+
+        if (s.bullets && s.bullets.length > 0) {
+          const bulletItems = s.bullets.map(b => ({
+            text: b,
+            options: { bullet: true, color: colors.text, fontSize: 16, fontFace: colors.fontFace }
+          }));
+          slide.addText(bulletItems, {
+            x: 0.8,
+            y: 1.6,
+            w: 8.4,
+            h: 3.2,
+            lineSpacing: 26
+          });
+        }
+      }
+      else if (s.layout === "two_columns") {
+        slide.addText(s.title, {
+          x: 0.8,
+          y: 0.5,
+          w: 8.4,
+          h: 0.8,
+          fontSize: 28,
+          bold: true,
+          color: colors.title,
+          fontFace: colors.fontFace
+        });
+
+        if (s.bullets && s.bullets.length > 0) {
+          const bulletItems1 = s.bullets.map(b => ({
+            text: b,
+            options: { bullet: true, color: colors.text, fontSize: 15, fontFace: colors.fontFace }
+          }));
+          slide.addText(bulletItems1, {
+            x: 0.8,
+            y: 1.5,
+            w: 4.0,
+            h: 3.3,
+            lineSpacing: 24
+          });
+        }
+
+        const col2Bullets = s.column_two_bullets || [];
+        if (col2Bullets.length > 0) {
+          const bulletItems2 = col2Bullets.map(b => ({
+            text: b,
+            options: { bullet: true, color: colors.text, fontSize: 15, fontFace: colors.fontFace }
+          }));
+          slide.addText(bulletItems2, {
+            x: 5.2,
+            y: 1.5,
+            w: 4.0,
+            h: 3.3,
+            lineSpacing: 24
+          });
+        } else if (s.accent_text) {
+          slide.addShape(pres.ShapeType.roundRect, {
+            x: 5.2,
+            y: 1.5,
+            w: 4.0,
+            h: 3.0,
+            fill: { color: colors.accentBg },
+            line: { size: 1, color: colors.accent }
+          });
+
+          slide.addText(s.accent_text, {
+            x: 5.4,
+            y: 1.7,
+            w: 3.6,
+            h: 2.6,
+            fontSize: 16,
+            color: colors.title,
+            bold: true,
+            fontFace: colors.fontFace,
+            align: "center",
+            valign: "middle"
+          });
+        }
+      }
+      else if (s.layout === "text_and_image") {
+        slide.addText(s.title, {
+          x: 0.8,
+          y: 0.5,
+          w: 8.4,
+          h: 0.8,
+          fontSize: 28,
+          bold: true,
+          color: colors.title,
+          fontFace: colors.fontFace
+        });
+
+        if (s.bullets && s.bullets.length > 0) {
+          const bulletItems = s.bullets.map(b => ({
+            text: b,
+            options: { bullet: true, color: colors.text, fontSize: 16, fontFace: colors.fontFace }
+          }));
+          slide.addText(bulletItems, {
+            x: 0.8,
+            y: 1.5,
+            w: 4.8,
+            h: 3.3,
+            lineSpacing: 24
+          });
+        }
+
+        slide.addShape(pres.ShapeType.roundRect, {
+          x: 6.0,
+          y: 1.5,
+          w: 3.2,
+          h: 3.0,
+          fill: { color: colors.accentBg },
+          line: { size: 1, color: colors.accent }
+        });
+
+        slide.addText(s.accent_text || "KEY TAKEAWAY", {
+          x: 6.1,
+          y: 1.6,
+          w: 3.0,
+          h: 2.8,
+          fontSize: 18,
+          color: colors.title,
+          bold: true,
+          fontFace: colors.fontFace,
+          align: "center",
+          valign: "middle"
+        });
+      }
+      else if (s.layout === "big_stat") {
+        slide.addText(s.title, {
+          x: 0.8,
+          y: 0.5,
+          w: 8.4,
+          h: 0.6,
+          fontSize: 22,
+          color: colors.text,
+          fontFace: colors.fontFace
+        });
+
+        slide.addText(s.accent_text || "100%", {
+          x: 0.8,
+          y: 1.2,
+          w: 8.4,
+          h: 2.0,
+          fontSize: 72,
+          bold: true,
+          color: colors.accent,
+          fontFace: colors.fontFace,
+          align: "center"
+        });
+
+        if (s.bullets && s.bullets.length > 0) {
+          const bulletItems = s.bullets.map(b => ({
+            text: b,
+            options: { color: colors.title, fontSize: 18, fontFace: colors.fontFace, align: "center" }
+          }));
+          slide.addText(bulletItems, {
+            x: 0.8,
+            y: 3.4,
+            w: 8.4,
+            h: 1.4,
+            lineSpacing: 20
+          });
+        }
+      }
+    }
+
+    await pres.writeFile({ fileName: targetPath });
+    return `✓ PowerPoint presentation successfully generated and saved to ${targetPath}`;
+  } catch (e: any) {
+    return `ERROR: ${e.message}`;
+  }
+}
+
 export async function ui_ux_ultra_pro_max({
   description,
   output_path = "ui-preview.html",
@@ -1204,11 +1631,72 @@ export async function ui_ux_ultra_pro_max({
       // File doesn't exist, which is fine
     }
 
-    // Get API key for generation
+    // Resolve all available API keys
+    const availableProviders: { provider: string; key: string; endpoint: string; model: string }[] = [];
+    
     const geminiKey = await getProviderApiKey("gemini");
+    if (geminiKey) {
+      availableProviders.push({
+        provider: "gemini",
+        key: geminiKey,
+        endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model: "gemini-2.5-flash"
+      });
+    }
+
+    const groqKey = await getProviderApiKey("groq");
+    if (groqKey) {
+      availableProviders.push({
+        provider: "groq",
+        key: groqKey,
+        endpoint: "https://api.groq.com/openai/v1/chat/completions",
+        model: "llama-3.3-70b-specdec"
+      });
+    }
+
+    const openrouterKey = await getProviderApiKey("openrouter");
+    if (openrouterKey) {
+      availableProviders.push({
+        provider: "openrouter",
+        key: openrouterKey,
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        model: "qwen/qwen-2.5-coder-32b-instruct"
+      });
+    }
+
+    const githubKey = await getProviderApiKey("github");
+    if (githubKey) {
+      availableProviders.push({
+        provider: "github",
+        key: githubKey,
+        endpoint: "https://models.inference.ai.azure.com/chat/completions",
+        model: "gpt-4o"
+      });
+    }
+
+    const nvidiaKey = await getProviderApiKey("nvidia");
+    if (nvidiaKey) {
+      availableProviders.push({
+        provider: "nvidia",
+        key: nvidiaKey,
+        endpoint: "https://integrate.api.nvidia.com/v1/chat/completions",
+        model: "qwen-2.5-coder-32b-instruct"
+      });
+    }
+
+    const mistralKey = await getProviderApiKey("mistral");
+    if (mistralKey) {
+      availableProviders.push({
+        provider: "mistral",
+        key: mistralKey,
+        endpoint: "https://api.mistral.ai/v1/chat/completions",
+        model: "codestral"
+      });
+    }
+
     let htmlContent = "";
 
-    if (geminiKey) {
+    if (availableProviders.length > 0) {
       const designRulesPrompt = uiUxProMaxRules 
         ? `Follow these UI/UX Pro Max guidelines:\n${uiUxProMaxRules}`
         : `Design Guidelines to follow:
@@ -1244,45 +1732,59 @@ CRITICAL REQUIREMENTS:
         userPrompt = `Create this UI/UX design: ${description}`;
       }
 
-      const requestBody = {
-        model: "gemini-2.5-flash",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        temperature: 0.7
-      };
-
-      try {
-        const response = await fetchWithTimeout(
-          "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${geminiKey}`
-            },
-            body: JSON.stringify(requestBody)
-          },
-          60000
-        );
-
-        if (response.ok) {
-          const data = await response.json() as any;
-          let text = data.choices?.[0]?.message?.content || "";
+      for (const prov of availableProviders) {
+        try {
+          console.log(`\n  🎨 [ui_ux_ultra_pro_max] Attempting UI generation with ${prov.provider.toUpperCase()} (${prov.model})...`);
           
-          if (text.includes("```html")) {
-            text = text.split("```html")[1].split("```")[0];
-          } else if (text.includes("```")) {
-            text = text.split("```")[1].split("```")[0];
+          const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${prov.key}`
+          };
+          if (prov.provider === "openrouter") {
+            headers["HTTP-Referer"] = "https://github.com/google/antigravity";
+            headers["X-Title"] = "Coder Agent";
           }
-          htmlContent = text.trim();
-        } else {
-          console.warn(`[ui_ux_ultra_pro_max] API status failed: ${response.status}`);
+          
+          const response = await fetchWithTimeout(
+            prov.endpoint,
+            {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                model: prov.model,
+                messages: [
+                  { role: "system", content: systemPrompt },
+                  { role: "user", content: userPrompt }
+                ],
+                temperature: 0.7
+              })
+            },
+            45000 // 45s timeout per provider
+          );
+
+          if (response.ok) {
+            const data = await response.json() as any;
+            let text = data.choices?.[0]?.message?.content || "";
+            
+            if (text.includes("```html")) {
+              text = text.split("```html")[1].split("```")[0];
+            } else if (text.includes("```")) {
+              text = text.split("```")[1].split("```")[0];
+            }
+            htmlContent = text.trim();
+            if (htmlContent) {
+              console.log(`  ✓ [ui_ux_ultra_pro_max] Success using ${prov.provider.toUpperCase()}.`);
+              break;
+            }
+          } else {
+            console.warn(`  ⚠ [ui_ux_ultra_pro_max] ${prov.provider.toUpperCase()} API status failed: ${response.status}`);
+          }
+        } catch (err: any) {
+          console.warn(`  ⚠ [ui_ux_ultra_pro_max] ${prov.provider.toUpperCase()} API call timed out or failed: ${err.message}`);
         }
-      } catch (err: any) {
-        console.warn(`[ui_ux_ultra_pro_max] API call failed, using fallback template. Error: ${err.message}`);
       }
+    } else {
+      console.warn("  ⚠ [ui_ux_ultra_pro_max] No API key configured for any of the supported providers (Gemini, Groq, OpenRouter, GitHub, NVIDIA, Mistral).");
     }
 
     if (!htmlContent) {
@@ -1330,6 +1832,15 @@ export async function dispatchTool(
   confirmHandler?: (question: string) => Promise<boolean>,
   signal?: AbortSignal
 ): Promise<string> {
+  if (CUSTOM_TOOL_HANDLERS.has(name)) {
+    try {
+      const handler = CUSTOM_TOOL_HANDLERS.get(name)!;
+      return await handler(args, signal);
+    } catch (e: any) {
+      return `ERROR: ${e.message}`;
+    }
+  }
+
   switch (name) {
     case "read_file":      return read_file(args as any);
     case "write_file":     return write_file(args as any);
@@ -1341,6 +1852,7 @@ export async function dispatchTool(
     case "search_grep":    return search_grep(args as any);
     case "patch_file":     return patch_file(args as any);
     case "find_symbols":    return find_symbols(args as any);
+    case "generate_presentation": return generate_presentation(args as any);
     case "ui_ux_ultra_pro_max": return ui_ux_ultra_pro_max(args as any);
     default:               return `Unknown tool: ${name}`;
   }

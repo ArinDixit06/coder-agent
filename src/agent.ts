@@ -287,6 +287,7 @@ function getToolBadge(name: string): string {
     case "web_search":
       return blue("[search]");
     case "ui_ux_ultra_pro_max":
+    case "generate_presentation":
       return purple("[design]");
     default:
       return blue("[tool]  ");
@@ -313,6 +314,8 @@ function getToolTargetDescription(name: string, args: any): string {
       return `search: "${args.query}"`;
     case "ui_ux_ultra_pro_max":
       return args.description || "unknown design";
+    case "generate_presentation":
+      return args.file_path || "unknown file";
     default:
       return JSON.stringify(args);
   }
@@ -342,6 +345,8 @@ function getToolDetailsDescription(name: string, args: any): string {
       return "DuckDuckGo search";
     case "ui_ux_ultra_pro_max":
       return `output: ${args.output_path || "ui-preview.html"}`;
+    case "generate_presentation":
+      return `title: ${args.title} (${args.slides?.length || 0} slides)`;
     default:
       return "";
   }
@@ -374,6 +379,8 @@ function getToolSuccessSummary(name: string, args: any, result: string): string 
       return `retrieved search results for "${args.query}"`;
     case "ui_ux_ultra_pro_max":
       return `created UI design for: ${args.description}`;
+    case "generate_presentation":
+      return `generated PowerPoint: ${args.file_path}`;
     default:
       return "completed successfully";
   }
@@ -444,6 +451,8 @@ function getLoopCheckKey(toolCalls: any[]): string {
         return `search_grep:${qGrep}`;
       case "ui_ux_ultra_pro_max":
         return `ui_ux_ultra_pro_max:${(args.description || "").toLowerCase().trim()}`;
+      case "generate_presentation":
+        return `generate_presentation:${normalizedPath}`;
       default:
         return `${name}:${JSON.stringify(args)}`;
     }
@@ -832,7 +841,8 @@ async function callAPIWithRotationAndThrottling(
   maxRetries = 3,
   initialDelayMs = 1500,
   signal?: AbortSignal,
-  silent = false
+  silent = false,
+  onChunk?: (chunk: string) => void
 ): Promise<{ data: any; modelUsed: string }> {
   const { provider: initialProvider } = getProviderAndModel(params.model);
   let rotationList = DEFAULT_ROTATION_MAP[initialProvider] || DEFAULT_ROTATION_MAP.gemini;
@@ -911,11 +921,20 @@ async function callAPIWithRotationAndThrottling(
         const errText = await res.text();
         let errMsg = `${provider.toUpperCase()} API error (${res.status}): ${errText}`;
         try {
-          const parsed = JSON.parse(errText);
-          if (parsed.error && typeof parsed.error.message === "string") {
-            errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.error.message.trim()}`;
-          } else if (parsed.message && typeof parsed.message === "string") {
-            errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.message.trim()}`;
+          let parsed = JSON.parse(errText);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            parsed = parsed[0];
+          }
+          if (parsed && typeof parsed === "object") {
+            if (parsed.error && typeof parsed.error === "object") {
+              if (typeof parsed.error.message === "string") {
+                errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.error.message.trim()}`;
+              } else if (typeof parsed.error === "string") {
+                errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.error.trim()}`;
+              }
+            } else if (parsed.message && typeof parsed.message === "string") {
+              errMsg = `${provider.toUpperCase()} API error (${res.status}): ${parsed.message.trim()}`;
+            }
           }
         } catch {}
         
@@ -986,6 +1005,9 @@ async function callAPIWithRotationAndThrottling(
                 const content = choice.delta?.content;
                 if (content) {
                   accumulatedContent += content;
+                  if (onChunk) {
+                    onChunk(content);
+                  }
                   if (!silent) {
                     const maxLen = (process.stdout.columns || 80) - 20;
                     let display = accumulatedContent.replace(/\r?\n/g, " ");
@@ -1109,7 +1131,22 @@ async function callAPIWithRotationAndThrottling(
         modelIndex = (modelIndex + 1) % rotationList.length;
         const nextModel = rotationList[modelIndex];
         
-        console.log(chalk.hex('#ff9f0a')(`\n⚠ Request failed with ${currentModel}: ${err.message}. Rotating to ${nextModel} (attempt ${totalRotations}/${maxTotalRotations})...`));
+        let displayError = err.message;
+        if (status === 429) {
+          displayError = "429 Quota/Rate Limit Exceeded";
+        } else if (status === 401) {
+          displayError = "401 Unauthorized (Invalid API Key)";
+        } else if (status === 503) {
+          displayError = "503 Service Unavailable";
+        } else if (status && status >= 500) {
+          displayError = `${status} Server Error`;
+        } else if (status && status >= 400) {
+          displayError = `${status} Bad Request`;
+        }
+
+        if (!silent) {
+          console.log(chalk.hex('#ff9f0a')(`\n⚠ Request failed with ${currentModel} (${displayError}). Rotating to ${nextModel} (attempt ${totalRotations}/${maxTotalRotations})...`));
+        }
 
         // Delay on rate limits or server errors before sending next request
         // Increase delay on subsequent cycles to wait out limits (e.g. 2s on first cycle, 4s on second, etc.)
@@ -1166,6 +1203,12 @@ function getSpinnerLabel(lastToolName: string): string {
   }
 }
 
+export interface AgentCallbacks {
+  onThought?: (text: string) => void;
+  onToolCall?: (name: string, args: any) => void;
+  onToolResult?: (name: string, result: string, filePath?: string, durationMs?: number) => void;
+}
+
 export class Agent {
   private apiKey: string;
   private memory: Memory;
@@ -1173,13 +1216,15 @@ export class Agent {
   private memoryScope: AgentMemoryScope;
   private confirmHandler?: (question: string) => Promise<boolean>;
   private mode: "ask" | "agent" = "agent";
+  private callbacks?: AgentCallbacks;
 
   constructor(
     apiKey: string,
     model: string = "gemini-2.5-flash",
     memoryScope: AgentMemoryScope = "project",
     confirmHandler?: (question: string) => Promise<boolean>,
-    mode: "ask" | "agent" = "agent"
+    mode: "ask" | "agent" = "agent",
+    callbacks?: AgentCallbacks
   ) {
     this.apiKey = apiKey;
     this.memory = new Memory();
@@ -1187,6 +1232,7 @@ export class Agent {
     this.memoryScope = memoryScope;
     this.confirmHandler = confirmHandler;
     this.mode = mode;
+    this.callbacks = callbacks;
   }
 
   getMode() {
@@ -1418,7 +1464,7 @@ Do not declare the target or request complete until all tasks are finished and f
       this.memory.add({ role: "user", content: enrichedPrompt });
 
         let iterations = 0;
-        const MAX_ITERATIONS = 12;
+        const MAX_ITERATIONS = 25;
         let waitCount = 0;
         let emptyResponseRetries = 0;
         let loopInterventions = 0;
@@ -1474,7 +1520,19 @@ Do not declare the target or request complete until all tasks are finished and f
             apiParams.tools = TOOL_DEFINITIONS as any;
             apiParams.tool_choice = "auto";
           }
-          const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, apiParams, 3, 1500, signal);
+          const responseObj = await callAPIWithRotationAndThrottling(
+            this.apiKey,
+            apiParams,
+            3,
+            1500,
+            signal,
+            false,
+            (chunk: string) => {
+              if (this.callbacks?.onThought) {
+                this.callbacks.onThought(chunk);
+              }
+            }
+          );
           stopSpinner();
 
           if (signal?.aborted) {
@@ -1534,6 +1592,43 @@ Do not declare the target or request complete until all tasks are finished and f
                 break;
               }
             }
+
+            let hasUncheckedTasks = false;
+            try {
+              const todoPath = path.join(process.cwd(), "TODO.md");
+              const todoContent = await fs.readFile(todoPath, "utf-8");
+              const uncheckedSteps: string[] = [];
+              const lines = todoContent.split(/\r?\n/);
+              for (const line of lines) {
+                if (line.trim().startsWith("- [ ]")) {
+                  uncheckedSteps.push(line.replace("- [ ]", "").trim());
+                }
+              }
+              if (uncheckedSteps.length > 0) {
+                hasUncheckedTasks = true;
+              }
+            } catch {}
+
+            const lowerContent = cleanContent.toLowerCase();
+            const asksQuestion = lowerContent.includes("?") ||
+                                 lowerContent.includes("please specify") ||
+                                 lowerContent.includes("can you") ||
+                                 lowerContent.includes("could you") ||
+                                 lowerContent.includes("clarify") ||
+                                 lowerContent.includes("what is") ||
+                                 lowerContent.includes("choose") ||
+                                 lowerContent.includes("select") ||
+                                 lowerContent.includes("waiting for your");
+
+            if (this.mode === "agent" && hasUncheckedTasks && !asksQuestion) {
+              console.log(chalk.dim(`\n🤖 [auto] Continuing to resolve remaining tasks in plan...`));
+              this.memory.add({
+                role: "user",
+                content: `Please continue implementing the remaining tasks in TODO.md. Work on them step-by-step. Remember to run verification commands to verify your changes, and check them off once verified. If you need user input or are completely finished, state that clearly.`
+              });
+              continue;
+            }
+
             break;
           }
 
@@ -1560,6 +1655,10 @@ Do not declare the target or request complete until all tasks are finished and f
               }
             } catch {}
 
+            if (this.callbacks?.onToolCall) {
+              this.callbacks.onToolCall(name, args);
+            }
+
             // Render tool execution card
             if (name !== "list_directory") {
               const badge = getToolBadge(name);
@@ -1577,8 +1676,21 @@ Do not declare the target or request complete until all tasks are finished and f
             }
 
             updateSpinner(`thinking (running tool ${name})...`);
+            const startTime = Date.now();
             const result = await dispatchTool(name, args, this.confirmHandler, signal);
+            const durationMs = Date.now() - startTime;
             lastToolName = name;
+
+            if (this.callbacks?.onToolResult) {
+              let filePath: string | undefined;
+              if (result && !result.startsWith("ERROR:") && !result.includes("failed")) {
+                const trimmedResult = result.trim();
+                if (trimmedResult.endsWith(".pptx") || trimmedResult.endsWith(".docx") || trimmedResult.endsWith(".xlsx") || trimmedResult.endsWith(".pdf")) {
+                  filePath = trimmedResult;
+                }
+              }
+              this.callbacks.onToolResult(name, result, filePath, durationMs);
+            }
 
             if (signal?.aborted) {
               const abortErr = new Error("The user aborted a request.");

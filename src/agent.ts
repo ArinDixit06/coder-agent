@@ -842,6 +842,9 @@ function sanitizeMessagesForAPI(messages: any[]): any[] {
     };
     if (msg.name !== undefined) sanitized.name = msg.name;
     if (msg.tool_call_id !== undefined) sanitized.tool_call_id = msg.tool_call_id;
+    if (msg.thought_signature !== undefined) sanitized.thought_signature = msg.thought_signature;
+    if (msg.thoughtSignature !== undefined) sanitized.thoughtSignature = msg.thoughtSignature;
+    if (msg.extra_content !== undefined) sanitized.extra_content = msg.extra_content;
     
     if (msg.tool_calls && Array.isArray(msg.tool_calls)) {
       sanitized.tool_calls = msg.tool_calls.map((tc: any) => {
@@ -855,7 +858,12 @@ function sanitizeMessagesForAPI(messages: any[]): any[] {
             name: tc.function.name,
             arguments: tc.function.arguments
           };
+          if (tc.function.thought_signature) sanitizedTc.function.thought_signature = tc.function.thought_signature;
+          if (tc.function.thoughtSignature) sanitizedTc.function.thoughtSignature = tc.function.thoughtSignature;
         }
+        if (tc.thought_signature) sanitizedTc.thought_signature = tc.thought_signature;
+        if (tc.thoughtSignature) sanitizedTc.thoughtSignature = tc.thoughtSignature;
+        if (tc.extra_content) sanitizedTc.extra_content = tc.extra_content;
         return sanitizedTc;
       });
     }

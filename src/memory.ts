@@ -10,6 +10,7 @@ export interface Message {
   tool_call_id?: string;
   tool_calls?: any[];
   name?: string;
+  extra_content?: any;
 }
 
 const SYSTEM_PROMPT = `You are a powerful, intelligent CLI coding agent named Coder, operating as an autonomous expert software engineer. Your job is to read intent, plan precisely, and produce production-quality, immediately runnable output.

@@ -767,73 +767,108 @@ const DEFAULT_ROTATION_MAP: Record<string, string[]> = {
   ]
 };
 
+function mergeDefinedObject(target: any, source: any): any {
+  if (source === null || source === undefined) return target;
+  if (typeof source !== "object" || Array.isArray(source)) return source;
+  const result = (target && typeof target === "object" && !Array.isArray(target)) ? { ...target } : {};
+  for (const key of Object.keys(source)) {
+    const val = source[key];
+    if (val === null || val === undefined) continue;
+    if (typeof val === "object" && !Array.isArray(val)) {
+      result[key] = mergeDefinedObject(result[key], val);
+    } else {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function getToolCallThoughtSignature(tc: any): string | undefined {
+  if (!tc) return undefined;
+  return (
+    tc.extra_content?.google?.thought_signature ||
+    tc.extra_content?.google?.thoughtSignature ||
+    tc.thought_signature ||
+    tc.thoughtSignature ||
+    tc.function?.thought_signature ||
+    tc.function?.thoughtSignature
+  );
+}
+
+function getMessageThoughtSignature(msg: any): string | undefined {
+  if (!msg) return undefined;
+  let sig =
+    msg.extra_content?.google?.thought_signature ||
+    msg.extra_content?.google?.thoughtSignature ||
+    msg.thought_signature ||
+    msg.thoughtSignature;
+
+  if (!sig && Array.isArray(msg.reasoning_details)) {
+    for (const detail of msg.reasoning_details) {
+      if (detail) {
+        sig = detail.signature || detail.thought_signature || detail.thoughtSignature;
+        if (sig) break;
+      }
+    }
+  }
+  return sig;
+}
+
+function attachGoogleThoughtSignature(tc: any, sig: string): any {
+  const nextGoogle = { ...(tc.extra_content?.google || {}) };
+  delete nextGoogle.thoughtSignature;
+  nextGoogle.thought_signature = sig;
+  return {
+    ...(tc.extra_content || {}),
+    google: nextGoogle,
+  };
+}
+
 function ensureThoughtSignature(responseMessage: any) {
   if (!responseMessage) return;
-  
-  let sig = responseMessage.thought_signature || responseMessage.thoughtSignature;
-  
-  if (!sig && responseMessage.tool_calls) {
-    for (const tc of responseMessage.tool_calls) {
-      if (tc) {
-        if (tc.thought_signature || tc.thoughtSignature) {
-          sig = tc.thought_signature || tc.thoughtSignature;
-          break;
-        }
-        if (tc.function && (tc.function.thought_signature || tc.function.thoughtSignature)) {
-          sig = tc.function.thought_signature || tc.function.thoughtSignature;
-          break;
-        }
-        if (tc.extra_content && tc.extra_content.google && (tc.extra_content.google.thought_signature || tc.extra_content.google.thoughtSignature)) {
-          sig = tc.extra_content.google.thought_signature || tc.extra_content.google.thoughtSignature;
-          break;
-        }
+
+  const msgSig = getMessageThoughtSignature(responseMessage);
+  if (msgSig) {
+    responseMessage.extra_content = attachGoogleThoughtSignature(responseMessage, msgSig);
+  }
+
+  const toolCalls = responseMessage.tool_calls;
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return;
+
+  let firstRealSig = msgSig;
+  if (!firstRealSig) {
+    for (const tc of toolCalls) {
+      const tcSig = getToolCallThoughtSignature(tc);
+      if (tcSig) {
+        firstRealSig = tcSig;
+        break;
       }
     }
   }
 
-  if (!sig && responseMessage.reasoning_details && Array.isArray(responseMessage.reasoning_details)) {
-    for (const detail of responseMessage.reasoning_details) {
-      if (detail) {
-        if (detail.signature || detail.thought_signature || detail.thoughtSignature) {
-          sig = detail.signature || detail.thought_signature || detail.thoughtSignature;
-          break;
-        }
-      }
-    }
-  }
+  const firstToolCallHasRealSig = Boolean(getToolCallThoughtSignature(toolCalls[0]));
 
-  if (!sig && responseMessage.tool_calls && responseMessage.tool_calls.length > 0) {
-    sig = "skip_thought_signature_validator";
-  }
+  for (let i = 0; i < toolCalls.length; i++) {
+    const tc = toolCalls[i];
+    if (!tc) continue;
 
-  if (sig) {
-    responseMessage.thought_signature = sig;
-    responseMessage.thoughtSignature = sig;
-    if (responseMessage.tool_calls) {
-      for (const tc of responseMessage.tool_calls) {
-        if (tc) {
-          tc.thought_signature = sig;
-          tc.thoughtSignature = sig;
-          if (tc.function) {
-            tc.function.thought_signature = sig;
-            tc.function.thoughtSignature = sig;
-          }
-          if (!tc.extra_content) {
-            tc.extra_content = {};
-          }
-          if (!tc.extra_content.google) {
-            tc.extra_content.google = {};
-          }
-          tc.extra_content.google.thought_signature = sig;
-          tc.extra_content.google.thoughtSignature = sig;
-        }
-      }
+    const tcSig = getToolCallThoughtSignature(tc);
+    if (tcSig) {
+      tc.extra_content = attachGoogleThoughtSignature(tc, tcSig);
+    } else if (i === 0 || !firstToolCallHasRealSig) {
+      // Preserve Google's parallel-call rule: if the first call already carries
+      // a real signature, subsequent calls in the same turn don't need one;
+      // otherwise ensure every missing call has a valid fallback signature.
+      const fallbackSig = firstRealSig || "skip_thought_signature_validator";
+      tc.extra_content = attachGoogleThoughtSignature(tc, fallbackSig);
     }
   }
 }
 
-function sanitizeMessagesForAPI(messages: any[]): any[] {
+function sanitizeMessagesForAPI(messages: any[], provider?: string): any[] {
   if (!messages || !Array.isArray(messages)) return messages;
+  const isGemini = provider === "gemini";
+
   return messages.map(msg => {
     if (!msg) return msg;
     const sanitized: any = {
@@ -842,12 +877,15 @@ function sanitizeMessagesForAPI(messages: any[]): any[] {
     };
     if (msg.name !== undefined) sanitized.name = msg.name;
     if (msg.tool_call_id !== undefined) sanitized.tool_call_id = msg.tool_call_id;
-    if (msg.thought_signature !== undefined) sanitized.thought_signature = msg.thought_signature;
-    if (msg.thoughtSignature !== undefined) sanitized.thoughtSignature = msg.thoughtSignature;
-    if (msg.extra_content !== undefined) sanitized.extra_content = msg.extra_content;
-    
+    if (isGemini && msg.extra_content !== undefined) {
+      sanitized.extra_content = msg.extra_content;
+    }
+
     if (msg.tool_calls && Array.isArray(msg.tool_calls)) {
-      sanitized.tool_calls = msg.tool_calls.map((tc: any) => {
+      const msgSig = getMessageThoughtSignature(msg);
+      const firstTcHasSig = Boolean(getToolCallThoughtSignature(msg.tool_calls[0]));
+
+      sanitized.tool_calls = msg.tool_calls.map((tc: any, idx: number) => {
         if (!tc) return tc;
         const sanitizedTc: any = {
           id: tc.id,
@@ -858,12 +896,21 @@ function sanitizeMessagesForAPI(messages: any[]): any[] {
             name: tc.function.name,
             arguments: tc.function.arguments
           };
-          if (tc.function.thought_signature) sanitizedTc.function.thought_signature = tc.function.thought_signature;
-          if (tc.function.thoughtSignature) sanitizedTc.function.thoughtSignature = tc.function.thoughtSignature;
         }
-        if (tc.thought_signature) sanitizedTc.thought_signature = tc.thought_signature;
-        if (tc.thoughtSignature) sanitizedTc.thoughtSignature = tc.thoughtSignature;
-        if (tc.extra_content) sanitizedTc.extra_content = tc.extra_content;
+
+        if (isGemini) {
+          const tcSig = getToolCallThoughtSignature(tc);
+          if (tcSig) {
+            sanitizedTc.extra_content = attachGoogleThoughtSignature(tc, tcSig);
+          } else if (idx === 0 || !firstTcHasSig) {
+            sanitizedTc.extra_content = attachGoogleThoughtSignature(
+              tc,
+              msgSig || "skip_thought_signature_validator"
+            );
+          } else if (tc.extra_content) {
+            sanitizedTc.extra_content = tc.extra_content;
+          }
+        }
         return sanitizedTc;
       });
     }
@@ -982,7 +1029,7 @@ async function callAPIWithRotationAndThrottling(
         headers["X-Title"] = "Coder Agent";
       }
 
-      const sanitizedMessages = params.messages ? sanitizeMessagesForAPI(params.messages) : undefined;
+      const sanitizedMessages = params.messages ? sanitizeMessagesForAPI(params.messages, provider) : undefined;
       const requestBody = { ...params, model: actualModelName };
       if (sanitizedMessages) {
         requestBody.messages = sanitizedMessages;
@@ -1076,7 +1123,7 @@ async function callAPIWithRotationAndThrottling(
                           }
                         }
                       } else {
-                        extraMessageFields[key] = delta[key];
+                        extraMessageFields[key] = mergeDefinedObject(extraMessageFields[key], delta[key]);
                       }
                     }
                   }
@@ -1118,13 +1165,19 @@ async function callAPIWithRotationAndThrottling(
                     if (tc.function) {
                       for (const key of Object.keys(tc.function)) {
                         if (key !== "name" && key !== "arguments") {
-                          accumulatedToolCalls[idx].function[key] = tc.function[key];
+                          accumulatedToolCalls[idx].function[key] = mergeDefinedObject(
+                            accumulatedToolCalls[idx].function[key],
+                            tc.function[key]
+                          );
                         }
                       }
                     }
                     for (const key of Object.keys(tc)) {
                       if (key !== "index" && key !== "id" && key !== "type" && key !== "function") {
-                        accumulatedToolCalls[idx][key] = tc[key];
+                        accumulatedToolCalls[idx][key] = mergeDefinedObject(
+                          accumulatedToolCalls[idx][key],
+                          tc[key]
+                        );
                       }
                     }
                   }
@@ -1371,25 +1424,22 @@ export class Agent {
 
       let plan = "";
       if (this.mode === "agent") {
-        try {
-          // Heuristic: Skip plan generation/updating for short messages or conversational text
-          const isSimpleQuery = userMessage.length < 50 || 
-            /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
-          
-          if (isSimpleQuery) {
-            throw new Error("Skipping planning for simple or conversational query.");
-          }
+        // Heuristic: Skip plan generation/updating for short messages or conversational text
+        const isSimpleQuery = userMessage.length < 50 || 
+          /^(hello|hi|thanks|thank you|ok|yes|no|status|why|error|compile|run|test|show|view)/i.test(userMessage.trim());
 
-          startSpinner("generating plan...");
-          const todoPath = path.join(process.cwd(), "TODO.md");
-          let existingTodo = "";
+        if (!isSimpleQuery) {
           try {
-            existingTodo = await fs.readFile(todoPath, "utf-8");
-          } catch {}
+            startSpinner("generating plan...");
+            const todoPath = path.join(process.cwd(), "TODO.md");
+            let existingTodo = "";
+            try {
+              existingTodo = await fs.readFile(todoPath, "utf-8");
+            } catch {}
 
-          let planPrompt = "";
-          if (existingTodo.trim()) {
-            planPrompt = `You are a professional software engineer. A TODO checklist already exists for the current task. Based on the user's new request, you must update the checklist.
+            let planPrompt = "";
+            if (existingTodo.trim()) {
+              planPrompt = `You are a professional software engineer. A TODO checklist already exists for the current task. Based on the user's new request, you must update the checklist.
 You must:
 1. Retain all existing TODO checklist items and their current status (do NOT change checked items \`- [x]\` to unchecked \`- [ ]\`).
 2. Add new step-by-step checklist items needed to fulfill the new request to the end of the existing list (or integrate them logically).
@@ -1404,8 +1454,8 @@ User's New Request:
 "${userMessage}"
 
 Updated implementation plan (todo checklist):`;
-          } else {
-            planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
+            } else {
+              planPrompt = `You are a professional software engineer. Based on the codebase details in your system prompt and the user's request, create a concrete, step-by-step implementation plan (TODO checklist) to resolve the request.
 The plan must be a clear, logical sequence of steps.
 Format the plan strictly as a Markdown todo list using \`- [ ]\` checkboxes, like this:
 - [ ] Step 1: ...
@@ -1417,43 +1467,44 @@ User Request:
 "${userMessage}"
 
 Implementation plan (todo checklist):`;
+            }
+
+            const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and codebase guidelines, and create or update a step-by-step implementation plan (TODO checklist) to solve the request.`;
+
+            const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
+              model: this.model,
+              messages: [
+                { role: "system", content: planSystemPrompt },
+                { role: "user", content: planPrompt }
+              ],
+              temperature: 0.1,
+              stream: false,
+            }, 3, 1500, signal, true);
+
+            plan = responseObj.data.choices[0].message.content?.trim() || "";
+            if (plan.startsWith("```markdown")) {
+              plan = plan.slice(11).trim();
+            }
+            if (plan.startsWith("```")) {
+              plan = plan.slice(3).trim();
+            }
+            if (plan.endsWith("```")) {
+              plan = plan.slice(0, -3).trim();
+            }
+
+            await fs.writeFile(todoPath, plan, "utf-8");
+            stopSpinner();
+
+            console.log(chalk.bold.cyan("\n📋 Proposed Task Plan (TODO.md):\n"));
+            console.log(chalk.gray(plan));
+            console.log(chalk.dim("\n" + "─".repeat(48) + "\n"));
+
+            // Re-initialize memory context so TODO.md is immediately in the workspace tree
+            await this.memory.init(this.memoryScope, "coder", true);
+          } catch (err: any) {
+            stopSpinner();
+            console.log(chalk.red(`\n⚠️ Failed to generate task plan (TODO.md): ${err.message}`));
           }
-
-          const planSystemPrompt = `You are a professional software architect. Your job is to analyze the user request and codebase guidelines, and create or update a step-by-step implementation plan (TODO checklist) to solve the request.`;
-
-          const responseObj = await callAPIWithRotationAndThrottling(this.apiKey, {
-            model: this.model,
-            messages: [
-              { role: "system", content: planSystemPrompt },
-              { role: "user", content: planPrompt }
-            ],
-            temperature: 0.1,
-            stream: false,
-          }, 3, 1500, signal, true);
-
-          plan = responseObj.data.choices[0].message.content?.trim() || "";
-          if (plan.startsWith("```markdown")) {
-            plan = plan.slice(11).trim();
-          }
-          if (plan.startsWith("```")) {
-            plan = plan.slice(3).trim();
-          }
-          if (plan.endsWith("```")) {
-            plan = plan.slice(0, -3).trim();
-          }
-
-          await fs.writeFile(todoPath, plan, "utf-8");
-          stopSpinner();
-
-          console.log(chalk.bold.cyan("\n📋 Proposed Task Plan (TODO.md):\n"));
-          console.log(chalk.gray(plan));
-          console.log(chalk.dim("\n" + "─".repeat(48) + "\n"));
-
-          // Re-initialize memory context so TODO.md is immediately in the workspace tree
-          await this.memory.init(this.memoryScope, "coder", true);
-        } catch (err: any) {
-          stopSpinner();
-          console.log(chalk.red(`\n⚠️ Failed to generate task plan (TODO.md): ${err.message}`));
         }
       }
 
